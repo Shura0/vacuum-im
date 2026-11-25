@@ -103,6 +103,7 @@ protected:
 	void scrollToFirstUnread(IMessageChatWindow *AWindow);
 	bool isSelectionAccepted(const QList<IRosterIndex *> &ASelected) const;
 	QMap<Jid, QList<Jid> > getSortedAddresses(const QMultiMap<Jid,Jid> &AAddresses) const;
+	void selectBestAddress(IMessageChatWindow *AWindow);
 protected slots:
 	// Emitted when the end-to-end encryption plugin is being destroyed
 	void onEndToEndEncryptionDestroyed(QObject *AObject);

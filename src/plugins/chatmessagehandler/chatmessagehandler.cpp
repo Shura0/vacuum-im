@@ -664,6 +664,7 @@ void ChatMessageHandler::onMessageChatWindowCreated(IMessageChatWindow *AWindow)
 	LOG_STRM_INFO(AWindow->streamJid(),QString("Chat window created, with=%1").arg(AWindow->contactJid().bare()));
 
 	AWindow->address()->setAutoAddresses(true);
+	selectBestAddress(AWindow);
 	AWindow->infoWidget()->setAddressMenuVisible(true);
 	AWindow->infoWidget()->addressMenu()->menuAction()->setToolTip(tr("Contact resource"));
 	AWindow->setTabPageNotifier(FMessageWidgets->newTabPageNotifier(AWindow));
@@ -1164,6 +1165,27 @@ QMap<Jid, QList<Jid> > ChatMessageHandler::getSortedAddresses(const QMultiMap<Ji
 	return addresses;
 }
 
+void ChatMessageHandler::selectBestAddress(IMessageChatWindow *AWindow)
+{
+	// The roster shows the status of the best resource. Select that same
+	// resource for the chat, so the header (which intentionally shows the
+	// status of the currently selected resource) matches the roster.
+	QMultiMap<Jid,Jid> addresses = AWindow->address()->availAddresses();
+	if (addresses.isEmpty())
+		return;
+
+	QMap<Jid,QList<Jid> > sortedAddresses = getSortedAddresses(addresses);
+	Jid streamJid = AWindow->streamJid();
+	Jid contactJid = sortedAddresses.value(streamJid).value(0);
+	if (contactJid.isEmpty())
+	{
+		streamJid = sortedAddresses.constBegin().key();
+		contactJid = sortedAddresses.value(streamJid).value(0);
+	}
+	if (streamJid!=AWindow->streamJid() || contactJid!=AWindow->contactJid())
+		AWindow->address()->setAddress(streamJid,contactJid);
+}
+
 void ChatMessageHandler::onWindowActivated()
 {
 	IMessageChatWindow *window = qobject_cast<IMessageChatWindow *>(sender());
@@ -1280,9 +1302,7 @@ void ChatMessageHandler::onWindowAvailAddressesChanged()
 		else if (!addresses.contains(window->streamJid(),window->contactJid()))
 		{
 			LOG_STRM_DEBUG(window->streamJid(),QString("Changing chat window address due to avail addresses changed, with=%1").arg(window->contactJid().bare()));
-			QMap<Jid, QList<Jid> > sortedAddresses = getSortedAddresses(addresses);
-			QMap<Jid, QList<Jid> >::const_iterator it = sortedAddresses.constBegin();
-			window->address()->setAddress(it.key(),it.value().first());
+			selectBestAddress(window);
 		}
 		else
 		{
