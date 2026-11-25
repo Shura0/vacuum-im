@@ -7,6 +7,7 @@
 #include <QList>
 #include <QPointer>
 #include <QSet>
+#include <QTextCursor>
 #include <QString>
 #include <QStringList>
 
@@ -243,6 +244,7 @@ private:
 	// the horizontal motions
 	bool FVisualLine = false;
 	QString FSearchString;
+	QTextCursor FSearchMatch;
 	int FCount = -1;
 	QList<QKeyCombination> FKeyBuffer;
 	// timestamps of the Escape presses, two within a second close the window

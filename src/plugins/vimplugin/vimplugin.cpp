@@ -866,6 +866,9 @@ void VimPlugin::setApplicationMode(VimMode AMode)
 {
 	// a mode change drops the running command-line completion cycle
 	resetCommandCompletion();
+	// leaving NORMAL drops the search highlight; n/N stay in NORMAL and keep it
+	if (FMode==NormalMode && AMode!=NormalMode)
+		FSearchMatch = QTextCursor();
 	// the previous VISUAL selection is still in the viewer: remember it for
 	// "gv" before the mode switch clears the native selection
 	if (FMode==VisualMode && AMode!=VisualMode)
@@ -1024,8 +1027,20 @@ void VimPlugin::updateCursor(IMessageWindow *AWindow, bool AEnsureVisible)
 			cursor.clearSelection();
 			viewer->setTextCursor(cursor);
 		}
-		viewer->setExtraSelections(QList<QTextEdit::ExtraSelection>());
 		viewer->setCursorWidth(0);
+		// keep the last search match painted while in NORMAL, so n/N and the
+		// scrolled-to match stay visible after the prompt closes
+		if (!FSearchMatch.isNull() && FSearchMatch.document()==viewer->document())
+		{
+			QTextEdit::ExtraSelection selection;
+			selection.cursor = FSearchMatch;
+			selection.format.setBackground(kColorSearch);
+			viewer->setExtraSelections(QList<QTextEdit::ExtraSelection>() << selection);
+			if (AEnsureVisible)
+				viewer->ensureCursorVisible();
+		}
+		else
+			viewer->setExtraSelections(QList<QTextEdit::ExtraSelection>());
 		return;
 	}
 	if (viewer->cursorWidth()==0)
@@ -1815,6 +1830,13 @@ bool VimPlugin::processEditorKey(QKeyEvent *AEvent)
 		if (isEscape)
 		{
 			AEvent->accept();
+			IMessageWindow *window = contextWindow(QApplication::focusWidget());
+			if (window==NULL)
+				window = activeChatWindow();
+			IMessageEditWidget *editor = chatEditor(window);
+			if (editor!=NULL)
+				editor->document()->setPlainText(QString());
+			FSearchMatch = QTextCursor();
 			setApplicationMode(NormalMode);
 			return true;
 		}
@@ -2079,6 +2101,9 @@ bool VimPlugin::executeAction(VimMode AMode, VimActionId AAction, int ACount)
 		return true;
 	case ActionEnterCommand:
 		doEnterCommand();
+		return true;
+	case ActionSearchForward:
+		doSearchPrompt();
 		return true;
 	case ActionNextSearchMatch:
 		doSearchNext(false);
@@ -2475,6 +2500,8 @@ void VimPlugin::doSearchPrompt()
 	if (editor==NULL)
 		return;
 	QTextEdit *textEdit2 = editor->textEdit();
+	// a new prompt replaces the highlight of the previous search
+	FSearchMatch = QTextCursor();
 	editor->document()->setPlainText("/");
 	if (textEdit2!=NULL)
 	{
@@ -2507,11 +2534,22 @@ void VimPlugin::doSearchNext(bool ABackward)
 
 	if (FSearchString.isEmpty())
 	{
+		FSearchMatch = QTextCursor();
 		setApplicationMode(NormalMode);
+		updateCursor(window);
 		return;
 	}
 
 	QTextCursor cursor = viewer->textCursor();
+	// QTextDocument::find() with FindBackward includes a match ending at the
+	// start position, so searching from the end of the highlighted match
+	// would find it again and N would appear to do nothing.  Start at its
+	// beginning instead, which makes N step to the previous match (or wrap).
+	if (ABackward && !FSearchMatch.isNull() && FSearchMatch.document()==viewer->document())
+	{
+		cursor.setPosition(FSearchMatch.selectionStart());
+		viewer->setTextCursor(cursor);
+	}
 	QTextCursor found = viewer->document()->find(FSearchString, cursor,
 		ABackward ? QTextDocument::FindBackward : QTextDocument::FindFlag(0));
 	if (found.isNull())
@@ -2523,15 +2561,19 @@ void VimPlugin::doSearchNext(bool ABackward)
 	}
 	if (!found.isNull())
 	{
+		FSearchMatch = found;
 		viewer->setTextCursor(found);
-		updateCursor(window);
+		viewer->ensureCursorVisible();
 		setApplicationMode(NormalMode);
+		updateCursor(window,true);
 	}
 	else
 	{
 		LOG_INFO(QString("[VimPlugin] search '%1' not found").arg(FSearchString));
+		FSearchMatch = QTextCursor();
 		QApplication::beep();
 		setApplicationMode(NormalMode);
+		updateCursor(window);
 	}
 }
 
@@ -2906,7 +2948,7 @@ static const VimHelpCommand kHelpCommands[] =
 	{ "vcall",               "[jid|nick]", QT_TR_NOOP("Start a video call by JID or roster nickname (Tab completes both; without an argument, call the current chat contact)") },
 	{ "join",                "<room> [nick] [password]", QT_TR_NOOP("Join a conference room (Tab completes a bookmarked or recently joined room and its nick)") },
 	{ "leave;part",          "[room]",     QT_TR_NOOP("Leave the current conference room (Tab completes an open room); with a room, leave that room") },
-	{ "help;h",              "[topic]",    QT_TR_NOOP("Show this help (topics: modes, normal, visual, command, global)") }
+	{ "help;h",              "[topic]",    QT_TR_NOOP("Show this help (topics: modes, normal, visual, command, search, global)") }
 };
 
 // ============ command completion ============
@@ -3358,6 +3400,8 @@ static QString vimHelpAnchorForTopic(const QString &ATopic)
 		return QString("visual");
 	if (topic=="command" || topic=="commands" || topic=="cmd")
 		return QString("command");
+	if (topic=="search" || topic=="find")
+		return QString("search");
 	if (topic=="global" || topic=="hotkeys")
 		return QString("global");
 	return QString();
@@ -3417,7 +3461,8 @@ QString VimPlugin::buildHelpHtml() const
 		{ "CARET",   QT_TR_NOOP("v before anything is selected"),          QT_TR_NOOP("NORMAL with a visible cursor: a motion moves it, v starts a selection") },
 		{ "VISUAL",  QT_TR_NOOP("v (charwise) / V (linewise)"),            QT_TR_NOOP("Selects characters or whole messages; y copies the selection") },
 		{ "INSERT",  QT_TR_NOOP("i, or c to edit the last message"),       QT_TR_NOOP("The input box is a normal chat editor; Esc returns to NORMAL") },
-		{ "COMMAND", QT_TR_NOOP(":"),                                      QT_TR_NOOP("The input box is the command line; Enter runs the command, Esc cancels") }
+		{ "COMMAND", QT_TR_NOOP(":"),                                      QT_TR_NOOP("The input box is the command line; Enter runs the command, Esc cancels") },
+		{ "SEARCH",  QT_TR_NOOP("/ in NORMAL"),                             QT_TR_NOOP("The input box is a green search prompt; Enter finds the text in the chat, Esc cancels") }
 	};
 	for (unsigned i=0; i<sizeof(kModes)/sizeof(kModes[0]); ++i)
 	{
@@ -3431,9 +3476,6 @@ QString VimPlugin::buildHelpHtml() const
 		html += "<table width=\"100%\" border=\"0\" cellspacing=\"0\" cellpadding=\"4\">";
 		foreach (VimActionId action, AActions)
 		{
-			// search is not working yet: do not advertise its keys in help
-			if (action==ActionSearchForward || action==ActionNextSearchMatch || action==ActionPrevSearchMatch)
-				continue;
 			html += QString("<tr><td width=\"22%\" valign=\"top\"><b>%1</b></td><td>%2</td></tr>")
 				.arg(vimHelpKeys(actionKeysString(AMode,action)))
 				.arg(actionTitle(action).toHtmlEscaped());
@@ -3476,6 +3518,12 @@ QString VimPlugin::buildHelpHtml() const
 			.arg(command).arg(tr(kHelpCommands[i].summary));
 	}
 	html += "</table>";
+
+	// search
+	html += QString("<h2><a name=\"search\"></a>%1</h2>").arg(tr("Search in chat"));
+	html += QString("<p>%1</p>").arg(tr("Press <b>/</b> in NORMAL: the input box turns green and holds the search prompt. "
+		"Type the text and press <b>Enter</b> to jump to the match in the current chat; <b>Esc</b> cancels. "
+		"The match stays highlighted, and <b>n</b>/<b>N</b> move to the next or previous match, wrapping around."));
 
 	// global hotkeys
 	html += QString("<h2><a name=\"global\"></a>%1</h2>").arg(tr("Global hotkeys"));
