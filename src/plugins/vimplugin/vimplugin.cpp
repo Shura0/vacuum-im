@@ -2786,8 +2786,10 @@ void VimPlugin::executeCommand()
 	}
 	else if (name=="chat")
 	{
-		QString target = args.section(' ', 0, 0);
-		const QString body = args.section(' ', 1).trimmed();
+		// The whole argument is the JID or roster nickname: there is no
+		// message body, so a nickname with spaces stays intact instead of
+		// being split and "sent" to a contact that does not exist.
+		QString target = args.trimmed();
 		if (!target.isEmpty() && FMessageWidgets!=NULL)
 		{
 			// a nickname entered directly or picked by Tab works like a JID
@@ -2799,11 +2801,6 @@ void VimPlugin::executeCommand()
 			if (chat!=NULL)
 			{
 				chat->showTabPage();
-				if (!body.isEmpty())
-				{
-					chat->editWidget()->document()->setPlainText(body);
-					chat->editWidget()->sendMessage();
-				}
 				applyModeToWindow(chat);
 			}
 		}
@@ -2943,7 +2940,7 @@ static const VimHelpCommand kHelpCommands[] =
 	{ "w;send",              "<text>",     QT_TR_NOOP("Send the text as a message") },
 	{ "clear",               "",           QT_TR_NOOP("Clear the chat log") },
 	{ "close;tabclose",      "",           QT_TR_NOOP("Close the current chat tab (the last tab of a tab window is kept)") },
-	{ "chat",                "<jid|nick> [text]", QT_TR_NOOP("Open a chat with the contact by JID or roster nickname (Tab completes both) and optionally send a message") },
+	{ "chat",                "<jid|nick>", QT_TR_NOOP("Open a chat with the contact by JID or roster nickname (Tab completes both)") },
 	{ "call",                "[jid|nick]", QT_TR_NOOP("Start a voice call by JID or roster nickname (Tab completes both; without an argument, call the current chat contact)") },
 	{ "vcall",               "[jid|nick]", QT_TR_NOOP("Start a video call by JID or roster nickname (Tab completes both; without an argument, call the current chat contact)") },
 	{ "join",                "<room> [nick] [password]", QT_TR_NOOP("Join a conference room (Tab completes a bookmarked or recently joined room and its nick)") },
@@ -3011,7 +3008,7 @@ Jid VimPlugin::callContactJid(const Jid &AStreamJid, const QString &ATarget) con
 // nick after ":join".  AHead receives
 // the text in front of the token, ATyped the token itself and ACandidates the
 // matches.  Returns false when the cursor is on a part that is not completed
-// (the message of ":chat", the password of ":join", any other argument).
+// (the password of ":join", any other argument).
 bool VimPlugin::commandCompletionCandidates(const QString &ALine, QString &AHead, QString &ATyped, QStringList &ACandidates) const
 {
 	const int space = ALine.indexOf(' ');
@@ -3030,10 +3027,8 @@ bool VimPlugin::commandCompletionCandidates(const QString &ALine, QString &AHead
 	const QString args = ALine.mid(space+1);
 	if (name.compare("chat", Qt::CaseInsensitive)==0)
 	{
-		// only the first argument (the JID) is completed, the optional text
-		// after it starts after another space
-		if (args.contains(' '))
-			return false;
+		// the single argument is a JID or a nickname, which may contain
+		// spaces, so the whole rest of the line is completed
 		AHead = ":" + ALine.left(space+1);
 		ATyped = args;
 		ACandidates = rosterContactCandidates(args);
@@ -3081,7 +3076,7 @@ bool VimPlugin::commandCompletionCandidates(const QString &ALine, QString &AHead
 }
 
 // Tab in COMMAND mode completes the name after ':' against the kHelpCommands
-// table, the first argument of ":chat", ":call" and ":vcall" against the
+// table, the argument of ":chat", ":call" and ":vcall" against the
 // contact JIDs and nicknames of the roster and the room and nick arguments of ":join"
 // against the known conference rooms.  Repeated Tab (Shift+Tab backwards)
 // cycles through the candidates
