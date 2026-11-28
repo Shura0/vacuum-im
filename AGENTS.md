@@ -143,6 +143,13 @@ Outputs land in `build/plugins/*.so` and `build/` (loader). Plugins install to
   dirs in a few places; treat `build/` as disposable.
 - `.vacuum` symlink points to `~/.vacuum` (runtime profile/home dir).
 - `src/libs/` holds prebuilt static/shared libs, not source.
+- Message style CSS must not use keyword font sizes (`font-size: medium`) on
+  wrapper elements: Qt turns them into an inherited
+  `QTextFormat::FontSizeAdjustment`, which then overrides any explicit
+  `font-size` on descendant spans (`QTextFormatPrivate::resolveFont()`). This
+  used to silently replace the fixed size of the `messagemarkup` monospace
+  ranges with the message default; the wrapper declaration is removed from the
+  simple style variants for that reason.
 
 ## Fast entry points per task
 

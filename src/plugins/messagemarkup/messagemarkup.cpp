@@ -2,9 +2,13 @@
 
 #include <definitions/messagewriterorders.h>
 #include <definitions/namespaces.h>
+#include <utils/logger.h>
 #include <QDomElement>
+#include <QFile>
 #include <QFont>
 #include <QFontDatabase>
+#include <QStandardPaths>
+#include <QTextStream>
 #include <QTextCharFormat>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -113,10 +117,77 @@ static QVector<int> bodyPositionMap(const QString &ABody, const QString &AText)
 	return map;
 }
 
-// The font families list for the monospaced markup (code spans and code blocks).
-static QStringList fixedFamilies()
+// Reads a plain string value from the [General] section of the KDE global
+// settings. QSettings is not used here: opening kdeglobals by the absolute
+// path fills the keys but returns empty values in this Qt version, while the
+// file itself is a small stable INI.
+static QString kconfigEntry(const QString &AKey)
 {
-	return QStringList() << QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
+	const QString path = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + QStringLiteral("/kdeglobals");
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+		return QString();
+
+	QTextStream in(&file);
+	in.setEncoding(QStringConverter::Utf8);
+	bool general = false;
+	while (!in.atEnd())
+	{
+		const QString line = in.readLine().trimmed();
+		if (line.startsWith(QLatin1Char('[')))
+		{
+			general = (line == QStringLiteral("[General]"));
+			continue;
+		}
+		if (general && line.startsWith(AKey + QLatin1Char('=')))
+			return line.section(QLatin1Char('='),1);
+	}
+	return QString();
+}
+
+// The system fixed font for the chat rendering. The generic "monospace"
+// family of QFontDatabase::systemFont() resolves through fontconfig to its
+// own default (DejaVu Sans Mono), which ignores the fixed font configured in
+// the desktop environment. The KDE global settings are read directly to use
+// the font the user actually sees in the other applications; its transaction
+// string format is "family,pointSize,pixelSize,style,weight,...".
+static QFont systemFixedFont()
+{
+	const QStringList parts = kconfigEntry(QStringLiteral("fixed")).split(QLatin1Char(','));
+
+	if (parts.count() >= 2 && !parts.at(0).isEmpty())
+	{
+		QFont font(parts.at(0));
+		bool ok = false;
+		const qreal points = parts.at(1).toDouble(&ok);
+		if (ok && points > 0)
+			font.setPointSizeF(points);
+		if (parts.count() >= 3)
+		{
+			const int pixels = parts.at(2).toInt(&ok);
+			if (ok && pixels > 0)
+				font.setPixelSize(pixels);
+		}
+		if (parts.count() >= 5)
+		{
+			const int weight = parts.at(4).toInt(&ok);
+			if (ok && weight >= 100 && weight <= 900)
+				font.setWeight(static_cast<QFont::Weight>(weight));
+		}
+		return font;
+	}
+	return QFontDatabase::systemFont(QFontDatabase::FixedFont);
+}
+
+// Applies the configured fixed font to a markup format: the family and the
+// explicitly set point size of the system fixed font, so the code matches the
+// fixed font of the desktop environment including the user font tuning.
+static void applyFixedFont(QTextCharFormat &AFormat)
+{
+	const QFont font = systemFixedFont();
+	AFormat.setFontFamilies(QStringList() << font.family());
+	if (font.pointSizeF() > 0)
+		AFormat.setFontPointSize(font.pointSizeF());
 }
 
 // Resolves the 'start'/'end' code point attributes of a markup element to the
@@ -273,7 +344,7 @@ void MessageMarkup::applySpan(QTextDocument *ADocument, const QVector<int> &APos
 		}
 		else if (tag == "code")
 		{
-			format.setFontFamilies(fixedFamilies());
+			applyFixedFont(format);
 			empty = false;
 		}
 		else if (tag == "deleted")
@@ -299,7 +370,7 @@ void MessageMarkup::applyCodeBlock(QTextDocument *ADocument, const QVector<int> 
 	cursor.setPosition(range.second,QTextCursor::KeepAnchor);
 
 	QTextCharFormat format;
-	format.setFontFamilies(fixedFamilies());
+	applyFixedFont(format);
 	cursor.mergeCharFormat(format);
 }
 
@@ -325,7 +396,6 @@ bool MessageMarkup::writeMessageToText(int AOrder, Message &AMessage, QTextDocum
 
 	const QVector<int> positionMap = bodyPositionMap(body, ADocument->toPlainText());
 	bool changed = false;
-
 	for (QDomElement elem = markupElem.firstChildElement("span"); !elem.isNull(); elem = elem.nextSiblingElement("span"))
 	{
 		applySpan(ADocument,positionMap,elem);
@@ -336,6 +406,21 @@ bool MessageMarkup::writeMessageToText(int AOrder, Message &AMessage, QTextDocum
 	{
 		applyCodeBlock(ADocument,positionMap,elem);
 		changed = true;
+	}
+
+	// A one shot diagnostic of the font that the markup actually gets: it is
+	// the only way to tell the configured fixed font and the generic fallback
+	// alias apart from the outside.
+	if (changed)
+	{
+		static bool reported = false;
+		if (!reported)
+		{
+			reported = true;
+			const QFont font = systemFixedFont();
+			LOG_INFO(QString("[MessageMarkup] fixed font applied: family='%1', pointSize=%2, kdeglobals fixed='%3'")
+				.arg(font.family()).arg(font.pointSizeF()).arg(kconfigEntry(QStringLiteral("fixed"))));
+		}
 	}
 
 	return changed;
