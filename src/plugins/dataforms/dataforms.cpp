@@ -131,12 +131,21 @@ IDataMedia DataForms::dataMedia(const QDomElement &AMediaElem) const
 	return media;
 }
 
+// XEP-0004 boolean values are "true"/"false", "1"/"0" or "yes"/"no" - the
+// QVariant string conversion understands only the first pair, while the
+// specification examples and the real servers (MUC room configs) prefer
+// the "1"/"0" form. Everything else (and an absent value) is "false".
+static bool dataValueToBool(const QString &AValue)
+{
+	static const QStringList trueValues = QStringList() << "true" << "1" << "yes";
+	return trueValues.contains(AValue.trimmed(),Qt::CaseInsensitive);
+}
+
 IDataField DataForms::dataField(const QDomElement &AFieldElem) const
 {
 	IDataField field;
 	if (!AFieldElem.isNull())
 	{
-		field.required = !AFieldElem.firstChildElement("required").isNull();
 		field.var = AFieldElem.attribute("var");
 		field.type = AFieldElem.attribute("type",DATAFIELD_TYPE_TEXTSINGLE);
 		field.label = AFieldElem.attribute("label");
@@ -153,7 +162,7 @@ IDataField DataForms::dataField(const QDomElement &AFieldElem) const
 		if (valueList.count()>1 || field.type==DATAFIELD_TYPE_JIDMULTI || field.type==DATAFIELD_TYPE_LISTMULTI || field.type==DATAFIELD_TYPE_TEXTMULTI)
 			field.value = valueList;
 		else if (field.type == DATAFIELD_TYPE_BOOLEAN)
-			field.value = QVariant(valueList.value(0)).toBool();
+			field.value = dataValueToBool(valueList.value(0));
 		else
 			field.value = valueList.value(0);
 
@@ -163,6 +172,11 @@ IDataField DataForms::dataField(const QDomElement &AFieldElem) const
 			IDataOption option;
 			option.label = optionElem.attribute("label");
 			option.value = optionElem.firstChildElement("value").text();
+			// The <value/> child is required by the specification, but some
+			// servers send plain <option label='x'/>: the label is the value
+			// of such an option then.
+			if (option.value.isEmpty())
+				option.value = option.label;
 			field.options.append(option);
 			optionElem = optionElem.nextSiblingElement("option");
 		}
@@ -861,7 +875,9 @@ IDataForm DataForms::dataShowSubmit(const IDataForm &AForm, const IDataForm &ASu
 			if (sfield.type == DATAFIELD_TYPE_BOOLEAN)
 			{
 				sfield.type = DATAFIELD_TYPE_TEXTSINGLE;
-				sfield.value = sfield.value.toBool() ? tr("Yes") : tr("No");
+				// A submitted boolean may arrive as a bare "1"/"0" string - the
+				// QVariant conversion would read such a value as false.
+				sfield.value = dataValueToBool(sfield.value.toString()) ? tr("Yes") : tr("No");
 			}
 			else if (sfield.type == DATAFIELD_TYPE_LISTSINGLE)
 			{

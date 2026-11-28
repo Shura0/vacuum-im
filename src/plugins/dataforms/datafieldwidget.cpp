@@ -189,9 +189,15 @@ QVariant DataFieldWidget::value() const
 	}
 	else if (FField.type == DATAFIELD_TYPE_JIDMULTI)
 	{
-		QStringList values = FTextEdit->toPlainText().split("\n", Qt::SkipEmptyParts);
-		for (int i = 0; i < values.count(); i++)
-			values[i] = Jid::fromUserInput(values.at(i)).full();
+		// XEP-0004: the values of a jid-multi field are unique, the duplicate
+		// Jids are dropped while the order of the first occurrences is kept.
+		QStringList values;
+		foreach(const QString &line, FTextEdit->toPlainText().split("\n", Qt::SkipEmptyParts))
+		{
+			const QString value = Jid::fromUserInput(line).full();
+			if (!value.isEmpty() && !values.contains(value))
+				values.append(value);
+		}
 		return values;
 	}
 	else if (!FReadOnly && FField.type == DATAFIELD_TYPE_LISTSINGLE)
