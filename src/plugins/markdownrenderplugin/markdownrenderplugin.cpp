@@ -61,8 +61,11 @@ bool MarkdownRender::writeMessageToText(int AOrder, Message &AMessage, QTextDocu
 	// so they keep the anchor and each other on overlapping ranges.
 	bool changed = linkifyMarkdownLinks(ADocument);
 
-	static const QRegularExpression italic("_(?!\\s)([^_\\r\\n\\x{2029}]*[^_\\s\\r\\n\\x{2029}])_");
-	static const QRegularExpression bold("\\*(?!\\s)([^\\*\\r\\n\\x{2029}]*[^\\*\\s\\r\\n\\x{2029}])\\*");
+	// Chat documents store line breaks as U+2028 line separators (the <br> of
+	// convertBodyToHtml), so the inline formats must not be allowed to pair
+	// their markers across lines - all separators have to be excluded here.
+	static const QRegularExpression italic("_(?!\\s)([^_\\r\\n\\x{2028}\\x{2029}]*[^_\\s\\r\\n\\x{2028}\\x{2029}])_");
+	static const QRegularExpression bold("\\*(?!\\s)([^\\*\\r\\n\\x{2028}\\x{2029}]*[^\\*\\s\\r\\n\\x{2028}\\x{2029}])\\*");
 
 	QTextCharFormat italicFormat;
 	italicFormat.setFontItalic(true);
@@ -86,7 +89,7 @@ bool MarkdownRender::linkifyMarkdownLinks(QTextDocument *ADocument) const
 	// Only well-known, safe-to-open schemes are accepted - the text comes from
 	// a remote contact and must not become an arbitrary (e.g. javascript:) link.
 	static const QRegularExpression regexp(
-		"\\[([^\\]\\r\\n\\x{2029}]+)\\]\\("
+		"\\[([^\\]\\r\\n\\x{2028}\\x{2029}]+)\\]\\("
 		"((?:https?|ftp)://[^\\s)]+|www\\.[^\\s)]+|(?:xmpp|magnet|mailto):[^\\s)]+)\\)",
 		QRegularExpression::CaseInsensitiveOption);
 
