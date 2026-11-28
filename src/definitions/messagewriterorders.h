@@ -2,6 +2,7 @@
 #define DEF_MESSAGEWRITERORDERS_H
 
 #define MWO_MESSAGEPROCESSOR                  0
+#define MWO_MESSAGEMARKUP                     50
 #define MWO_MARKDOWNRENDER                    175
 #define MWO_MESSAGEPROCESSOR_ANCHORS          200
 #define MWO_EMOTICONS                         500
