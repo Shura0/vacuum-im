@@ -107,7 +107,7 @@ protected: // editing outgoing messages
 protected: // displayed content slots
 	ContentTrace *findContentTrace(QWidget *AWidget);
 	void pruneContentTraces();
-	QString registerContentSlot(QTextBrowser *ABrowser, const QString &AMessageId);
+	QString registerContentSlot(QTextBrowser *ABrowser, const QString &AMessageId, const QString &AReplacesId);
 	bool patchCorrectedMessage(QTextBrowser *ABrowser, ContentTrace *ATrace, const QString &AMessageId);
 protected slots:
 	void onChatWindowCreated(IMessageChatWindow *AWindow);

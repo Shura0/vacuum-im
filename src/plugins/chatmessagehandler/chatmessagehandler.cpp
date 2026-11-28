@@ -11,6 +11,7 @@
 #include <QAbstractTextDocumentLayout>
 #include <QScrollBar>
 #include <definitions/actiongroups.h>
+#include <definitions/namespaces.h>
 #include <definitions/toolbargroups.h>
 #include <definitions/resources.h>
 #include <definitions/menuicons.h>
@@ -1052,6 +1053,10 @@ void ChatMessageHandler::showStyledMessage(IMessageChatWindow *AWindow, const Me
 
 	options.time = message.dateTime();
 	options.messageId = message.id();
+	// Corrections of loaded history messages are not passed through the
+	// message editors, so the correction protocol data is taken from the
+	// stanza directly.
+	options.replacesMessageId = message.stanza().firstElement("replace",NS_MESSAGE_CORRECT).attribute("id");
 	if (options.time.secsTo(FWindowStatus.value(AWindow).createTime)>HISTORY_TIME_DELTA)
 		options.type |= IMessageStyleContentOptions::TypeHistory;
 

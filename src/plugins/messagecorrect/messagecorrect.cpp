@@ -645,11 +645,18 @@ void MessageCorrect::pruneContentTraces()
 	}
 }
 
-QString MessageCorrect::registerContentSlot(QTextBrowser *ABrowser, const QString &AMessageId)
+QString MessageCorrect::registerContentSlot(QTextBrowser *ABrowser, const QString &AMessageId, const QString &AReplacesId)
 {
 	ContentTrace *trace = findContentTrace(ABrowser);
 	if (trace == NULL)
 		return QString();
+
+	// The messages loaded from the history are displayed without passing
+	// the message editors: the correction reference taken from the <replace/>
+	// element of the stanza is registered here, so the patches are scheduled
+	// for the replayed corrections the same way as for the live ones.
+	if (!AMessageId.isEmpty() && !AReplacesId.isEmpty())
+		setCorrectionTarget(AMessageId,AReplacesId);
 
 	ContentSlot slot;
 	slot.endToken = contentToken(FTokenCounter);
@@ -701,7 +708,7 @@ QString MessageCorrect::messageStyleContentSlot(int AOrder, QWidget *AWidget, co
 	// The invisible token pins the end of every content, so it has to be
 	// contributed even when the style has no slot: the engine appends it to
 	// the message body in that case.
-	return registerContentSlot(browser,AOptions.messageId);
+	return registerContentSlot(browser,AOptions.messageId,AOptions.replacesMessageId);
 }
 
 bool MessageCorrect::patchCorrectedMessage(QTextBrowser *ABrowser, ContentTrace *ATrace, const QString &AMessageId)
@@ -797,6 +804,14 @@ bool MessageCorrect::patchCorrectedMessage(QTextBrowser *ABrowser, ContentTrace 
 	while (newBundleEnd > newToken.selectionStart() && document->characterAt(newBundleEnd-1).isSpace())
 		newBundleEnd--;
 
+	// The patch is executed with a delay: while it was scheduled, more
+	// content could be appended below the correction block (an incoming
+	// message, a sent message echo, the next correction of the same
+	// thread). That content must survive the patch, so the appended
+	// block is bounded by the end of its own block instead of by the
+	// end of the document.
+	const int appendContentEnd = qMin(newBodyBlock.isValid() ? newBodyBlock.position()+newBodyBlock.length() : document->characterCount(), document->characterCount());
+
 	// Try to replace only the body of the displayed message, so the header
 	// with the sender and time of the first version stays in the place.
 	const int targetBlockStart = targetIndex>0 ? document->find(ATrace->slotList.at(targetIndex-1).endToken).selectionEnd() : 0;
@@ -850,7 +865,7 @@ bool MessageCorrect::patchCorrectedMessage(QTextBrowser *ABrowser, ContentTrace 
 		// The appended correction block is not displayed any more.
 		QTextCursor appendCursor(document);
 		appendCursor.setPosition(appendContentStart);
-		appendCursor.movePosition(QTextCursor::End,QTextCursor::KeepAnchor);
+		appendCursor.setPosition(appendContentEnd,QTextCursor::KeepAnchor);
 		appendCursor.removeSelectedText();
 
 		// The displayed body of the corrected message is replaced with the
@@ -901,19 +916,11 @@ bool MessageCorrect::patchCorrectedMessage(QTextBrowser *ABrowser, ContentTrace 
 	// appended block of the corrected message to the place of the old
 	// message. The replaced block spans the whole content block of the
 	// corrected message: its header with the shown version of the sender
-	// and time.
+	// and time. The target content can be the first one in the document:
+	// the style cuts the oldest contents from the top, so the content
+	// blocks before the target may be gone (a history replay into a
+	// limited window is exactly that case).
 	LOG_INFO(QString("[MessageCorrect] patch fallback: message body not located, id=%1, target=%2").arg(AMessageId,listedId));
-	if (targetIndex <= 0)
-	{
-		LOG_INFO(QString("[MessageCorrect] patch fallback: corrected message not displayed, id=%1, target=%2").arg(AMessageId,listedId));
-		return false;
-	}
-	QTextCursor targetPrevToken = document->find(ATrace->slotList.at(targetIndex-1).endToken);
-	if (targetPrevToken.isNull())
-	{
-		LOG_INFO(QString("[MessageCorrect] patch fallback: target tokens missing, id=%1").arg(AMessageId));
-		return false;
-	}
 
 	const int scrollPosition = ABrowser->verticalScrollBar()->sliderPosition();
 
@@ -923,14 +930,16 @@ bool MessageCorrect::patchCorrectedMessage(QTextBrowser *ABrowser, ContentTrace 
 
 	QTextCursor moveCursor(document);
 	moveCursor.setPosition(appendContentStart);
-	moveCursor.movePosition(QTextCursor::End,QTextCursor::KeepAnchor);
+	moveCursor.setPosition(newBundleEnd,QTextCursor::KeepAnchor);
 	if (moveCursor.hasSelection())
 	{
 		const QTextDocumentFragment fragment = moveCursor.selection();
 		moveCursor.removeSelectedText();
 
 		QTextCursor targetCursor(document);
-		targetCursor.setPosition(targetPrevToken.selectionEnd());
+		// The target content start: the end of the previous content token, or
+		// the document start when the target is the first content left.
+		targetCursor.setPosition(qMax(targetBlockStart,0));
 		targetCursor.setPosition(oldBlockEnd,QTextCursor::KeepAnchor);
 		// The removed target content may carry the marker tokens of the
 		// older versions (see the note in the replacement branch above).

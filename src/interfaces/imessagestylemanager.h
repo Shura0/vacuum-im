@@ -74,6 +74,11 @@ struct IMessageStyleContentOptions
 	bool noScroll;
 	QDateTime time;
 	QString messageId;
+	// The id of the message corrected by this content (XEP-0308 <replace/>),
+	// empty when the message is not a correction. Filled when the displayed
+	// message is known: the handlers of the history replay need it because
+	// the message editors are not called for the loaded archive messages.
+	QString replacesMessageId;
 	QString timeFormat;
 	QString senderId;
 	QString senderName;
