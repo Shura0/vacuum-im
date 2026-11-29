@@ -814,7 +814,14 @@ bool MessageCorrect::patchCorrectedMessage(QTextBrowser *ABrowser, ContentTrace 
 
 	// Try to replace only the body of the displayed message, so the header
 	// with the sender and time of the first version stays in the place.
-	const int targetBlockStart = targetIndex>0 ? document->find(ATrace->slotList.at(targetIndex-1).endToken).selectionEnd() : 0;
+	// The previous content ends with its whole block, not with the end token:
+	// the mark plugins append their own anchors after the token of this
+	// plugin, so the token is not the last character of the block. A range
+	// which starts in the middle of that block makes Qt remove the whole
+	// frame, dropping the previous message from the document.
+	const QTextCursor prevContentToken = targetIndex>0 ? document->find(ATrace->slotList.at(targetIndex-1).endToken) : QTextCursor();
+	const QTextBlock prevContentBlock = prevContentToken.isNull() ? QTextBlock() : document->findBlock(prevContentToken.selectionEnd());
+	const int targetBlockStart = targetIndex>0 ? (prevContentBlock.isValid() ? prevContentBlock.position()+prevContentBlock.length() : prevContentToken.selectionEnd()) : 0;
 	const int newAnchorBlock = document->findBlock(newToken.selectionStart()).blockNumber();
 	const int oldAnchorBlock = oldBodyBlock.blockNumber();
 	QTextCursor newBodyStart = findBodyStart(document,FMessageBodies.value(AMessageId).trimmed(),appendContentStart,newToken.selectionStart(),newAnchorBlock);
