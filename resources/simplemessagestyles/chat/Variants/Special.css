@@ -159,3 +159,15 @@
 	border : 1px solid #8aa0ae;
 	background-color : #eef3f6;
 }
+
+/* The reactions the user has added and the chip which opens the palette */
+.vacuum-reaction-own
+{
+	border : 1px solid #2f6f4f;
+	background-color : #e7f2ea;
+}
+
+.vacuum-reaction-add a
+{
+	color : #607d8b;
+}

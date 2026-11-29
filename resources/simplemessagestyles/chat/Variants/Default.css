@@ -125,3 +125,9 @@
 	color : #607d8b;
 	font-size : 90%;
 }
+
+/* The chip which opens the reaction palette */
+.vacuum-reaction-add a
+{
+	color : #607d8b;
+}

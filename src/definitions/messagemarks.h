@@ -32,5 +32,7 @@
 // and a background for, the style variant decides how the chips look.
 #define MSMC_MARK_REACTIONS                 "vacuum-reactions"
 #define MSMC_MARK_REACTION                  "vacuum-reaction"
+#define MSMC_MARK_REACTION_OWN              "vacuum-reaction-own"
+#define MSMC_MARK_REACTION_ADD              "vacuum-reaction-add"
 
 #endif // MESSAGEMARKS_H

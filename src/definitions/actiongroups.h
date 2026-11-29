@@ -20,6 +20,7 @@
 
 //MessageWidgets - ViewWidgetContextMenu
 #define AG_MWVWCM_OMEMO                                        250
+#define AG_MWVWCM_REACTIONS                                    260
 #define AG_MWVWCM_MESSAGEWIDGETS_URL                            300
 #define AG_MWVWCM_MESSAGEWIDGETS_COPY                           500
 #define AG_MWVWCM_MESSAGEWIDGETS_QUOTE                          500

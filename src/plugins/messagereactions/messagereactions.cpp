@@ -1,7 +1,10 @@
 #include "messagereactions.h"
+#include "reactionpickerdialog.h"
 
+#include <QCursor>
 #include <QDateTime>
 #include <QDomElement>
+
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -14,15 +17,21 @@
 #include <QTextFrame>
 #include <algorithm>
 
+#include <definitions/actiongroups.h>
 #include <definitions/messageeditororders.h>
 #include <definitions/messagemarks.h>
+#include <definitions/messageviewurlhandlerorders.h>
 #include <definitions/messagestylehandlerorders.h>
 #include <definitions/namespaces.h>
 #include <definitions/optionnodes.h>
 #include <definitions/optionvalues.h>
 #include <definitions/optionwidgetorders.h>
 #include <interfaces/imultiuserchat.h>
+#include <interfaces/istanzaprocessor.h>
+#include <utils/stanza.h>
+#include <utils/action.h>
 #include <utils/logger.h>
+#include <utils/menu.h>
 
 #define REACTIONS_MAXEMOJISPERSTANZA      16
 #define REACTIONS_MAXEMOJILENGTH          32
@@ -30,6 +39,9 @@
 #define REACTIONS_MAXMESSAGES             2000
 #define REACTIONS_MAXALIASESPERCHAT       1000
 #define REACTIONS_SAVEDELAY               2000
+#define REACTIONS_RECENTCOUNT             8
+#define REACTIONS_PENDINGSENDTIME         120000
+#define REACTIONS_SCHEME                  "vacuum-reaction"
 
 // Invisible anchors bounding the reactions line of one message. The other
 // marks plugins use U+200B..U+200D and U+2060..U+206F for their own tokens, so
@@ -71,6 +83,7 @@ MessageReactions::MessageReactions()
 {
 	FPluginManager = NULL;
 	FMessageProcessor = NULL;
+	FStanzaProcessor = NULL;
 	FMessageWidgets = NULL;
 	FMultiUserChats = NULL;
 	FDiscovery = NULL;
@@ -90,7 +103,10 @@ MessageReactions::~MessageReactions()
 	if (FMessageProcessor)
 		FMessageProcessor->removeMessageEditor(MEO_MESSAGEREACTIONS,this);
 	if (FMessageWidgets)
+	{
 		FMessageWidgets->removeStyleHandler(MSHO_MESSAGEREACTIONS,this);
+		FMessageWidgets->removeViewUrlHandler(MVUHO_MESSAGEREACTIONS,this);
+	}
 	if (FOptionsManager)
 		FOptionsManager->removeOptionsDialogHolder(this);
 }
@@ -98,11 +114,12 @@ MessageReactions::~MessageReactions()
 void MessageReactions::pluginInfo(IPluginInfo *APluginInfo)
 {
 	APluginInfo->name = tr("Message Reactions");
-	APluginInfo->description = tr("Shows the reactions of the contacts to the messages (XEP-0444)");
+	APluginInfo->description = tr("Shows the reactions of the contacts to the messages and allows to add own reactions (XEP-0444)");
 	APluginInfo->version = "1.0";
 	APluginInfo->author = "Vacuum-IM";
 	APluginInfo->homePage = "http://www.vacuum-im.org";
 	APluginInfo->dependences.append(QUuid(MESSAGEPROCESSOR_UUID));
+	APluginInfo->dependences.append(QUuid(STANZAPROCESSOR_UUID));
 	APluginInfo->dependences.append(QUuid(MESSAGEWIDGETS_UUID));
 	APluginInfo->dependences.append(QUuid(MULTIUSERCHAT_UUID));
 	APluginInfo->dependences.append(QUuid(SERVICEDISCOVERY_UUID));
@@ -119,6 +136,12 @@ bool MessageReactions::initConnections(IPluginManager *APluginManager, int &AIni
 	if (plugin)
 	{
 		FMessageProcessor = qobject_cast<IMessageProcessor *>(plugin->instance());
+	}
+
+	plugin = APluginManager->pluginInterface("IStanzaProcessor").value(0,NULL);
+	if (plugin)
+	{
+		FStanzaProcessor = qobject_cast<IStanzaProcessor *>(plugin->instance());
 	}
 
 	plugin = APluginManager->pluginInterface("IMessageWidgets").value(0,NULL);
@@ -145,7 +168,7 @@ bool MessageReactions::initConnections(IPluginManager *APluginManager, int &AIni
 		FOptionsManager = qobject_cast<IOptionsManager *>(plugin->instance());
 	}
 
-	return FMessageProcessor!=NULL && FMessageWidgets!=NULL;
+	return FMessageProcessor!=NULL && FStanzaProcessor!=NULL && FMessageWidgets!=NULL;
 }
 
 bool MessageReactions::initObjects()
@@ -163,6 +186,16 @@ bool MessageReactions::initObjects()
 	if (FMessageWidgets)
 	{
 		FMessageWidgets->insertStyleHandler(MSHO_MESSAGEREACTIONS,this);
+		FMessageWidgets->insertViewUrlHandler(MVUHO_MESSAGEREACTIONS,this);
+		connect(FMessageWidgets->instance(),SIGNAL(chatWindowCreated(IMessageChatWindow *)),SLOT(onChatWindowCreated(IMessageChatWindow *)));
+		foreach (IMessageChatWindow *window, FMessageWidgets->chatWindows())
+			watchWindow(window);
+	}
+	if (FMultiUserChats)
+	{
+		connect(FMultiUserChats->instance(),SIGNAL(multiChatWindowCreated(IMultiUserChatWindow *)),SLOT(onMultiChatWindowCreated(IMultiUserChatWindow *)));
+		foreach (IMultiUserChatWindow *window, FMultiUserChats->multiChatWindows())
+			watchWindow(window);
 	}
 
 	connect(Options::instance(),SIGNAL(optionsChanged(const OptionsNode &)),SLOT(onOptionsChanged(const OptionsNode &)));
@@ -199,6 +232,11 @@ bool MessageReactions::messageReadWrite(int AOrder, const Jid &AStreamJid, Messa
 	// message is archived and displayed by its regular handler.
 	if (!isEnabled() || !AStreamJid.isValid())
 		return false;
+	if (AMessage.type() == Message::Error)
+	{
+		revertPendingSend(AMessage);
+		return false;
+	}
 	if (AMessage.type()!=Message::Chat && AMessage.type()!=Message::GroupChat)
 		return false;
 
@@ -249,10 +287,9 @@ QString MessageReactions::messageStyleContentSlot(int AOrder, QWidget *AWidget, 
 	if (browser == NULL)
 		return QString();
 
-	const QString key = chatKeyForStyleWidget(AWidget);
-	if (key.isEmpty())
+	IMessageWindow *window = windowForStyleWidget(AWidget);
+	if (window == NULL)
 		return QString();
-
 
 	loadState();
 	pruneAnchors();
@@ -264,9 +301,10 @@ QString MessageReactions::messageStyleContentSlot(int AOrder, QWidget *AWidget, 
 	anchor.browser = browser;
 	anchor.messageId = AOptions.messageId;
 	anchor.token = newAnchorToken();
+	anchor.outgoing = (AOptions.direction == IMessageStyleContentOptions::DirectionOut);
 	FAnchors.append(anchor);
 
-	return anchor.token + reactionHtml(key,AOptions.messageId);
+	return anchor.token + reactionHtml(chatKeyForWindow(window),AOptions.messageId,ownSenderId(window),!anchor.outgoing);
 }
 
 bool MessageReactions::isEnabled() const
@@ -426,7 +464,7 @@ void MessageReactions::applyReactions(const QString &AChatKey, const QString &AM
 	scheduleStateSave();
 }
 
-QString MessageReactions::reactionHtml(const QString &AChatKey, const QString &AMessageId) const
+QString MessageReactions::reactionHtml(const QString &AChatKey, const QString &AMessageId, const QString &AOwnSenderId, bool ACanReact) const
 {
 	QHash<QString, QHash<QString, MessageEntry> >::const_iterator chat = FReactions.constFind(AChatKey);
 	if (chat == FReactions.constEnd())
@@ -441,6 +479,8 @@ QString MessageReactions::reactionHtml(const QString &AChatKey, const QString &A
 		foreach (const QString &emoji, emojis)
 			counts[emoji]++;
 
+	const QStringList ownEmojis = message->senders.value(AOwnSenderId);
+
 	QStringList cells;
 	foreach (const QString &emoji, message->emojiOrder)
 	{
@@ -450,11 +490,24 @@ QString MessageReactions::reactionHtml(const QString &AChatKey, const QString &A
 		const QString text = count>1 ? QString("%1 %2").arg(emoji.toHtmlEscaped()).arg(count) : emoji.toHtmlEscaped();
 		// Every reaction is a table cell: a cell is the only inline element
 		// which Qt's rich text engine draws a border and a background for.
-		cells.append(QString("<td class=\"%1\">&nbsp;%2&nbsp;</td>").arg(MSMC_MARK_REACTION,text));
+		const QString css = ownEmojis.contains(emoji)
+			? QString("%1 %2").arg(MSMC_MARK_REACTION,MSMC_MARK_REACTION_OWN) : QString(MSMC_MARK_REACTION);
+		cells.append(QString("<td class=\"%1\">&nbsp;%2&nbsp;</td>").arg(css,text));
 	}
 
 	if (cells.isEmpty())
 		return QString();
+
+	if (ACanReact)
+	{
+		// The plus chip opens the reaction palette. It is only added to the
+		// row of the existing reactions, an empty message stays clean.
+		QUrl url;
+		url.setScheme(QString::fromLatin1(REACTIONS_SCHEME));
+		url.setPath(AMessageId);
+		cells.append(QString("<td class=\"%1 %2\"><a href=\"%3\">&nbsp;&#xFF0B;&nbsp;</a></td>")
+			.arg(MSMC_MARK_REACTION,MSMC_MARK_REACTION_ADD,QString::fromLatin1(url.toEncoded())));
+	}
 
 	// The reactions open their own line inside the message cell, after the
 	// copyable body bounds, so they are not copied with the message text.
@@ -462,26 +515,75 @@ QString MessageReactions::reactionHtml(const QString &AChatKey, const QString &A
 		.arg(MSMC_MARK_REACTIONS,cells.join(QString()));
 }
 
-QString MessageReactions::chatKeyForStyleWidget(QWidget *AStyleWidget) const
+IMessageWindow *MessageReactions::windowForStyleWidget(QWidget *AStyleWidget) const
 {
 	if (AStyleWidget == NULL)
-		return QString();
+		return NULL;
 
 	if (FMessageWidgets)
 	{
 		foreach (IMessageChatWindow *window, FMessageWidgets->chatWindows())
 			if (window->viewWidget()!=NULL && window->viewWidget()->styleWidget()==AStyleWidget)
-				return chatKey(window->streamJid(),window->contactJid());
+				return window;
 	}
 
 	if (FMultiUserChats)
 	{
 		foreach(IMultiUserChatWindow *window, FMultiUserChats->multiChatWindows())
 			if (window->viewWidget()!=NULL && window->viewWidget()->styleWidget()==AStyleWidget)
-				return chatKey(window->streamJid(),window->contactJid());
+				return window;
 	}
 
-	return QString();
+	return NULL;
+}
+
+QString MessageReactions::chatKeyForStyleWidget(QWidget *AStyleWidget) const
+{
+	IMessageWindow *window = windowForStyleWidget(AStyleWidget);
+	return window!=NULL ? chatKeyForWindow(window) : QString();
+}
+
+QString MessageReactions::chatKeyForWindow(IMessageWindow *AWindow) const
+{
+	return AWindow!=NULL ? chatKey(AWindow->streamJid(),AWindow->contactJid()) : QString();
+}
+
+bool MessageReactions::isGroupChatWindow(IMessageWindow *AWindow)
+{
+	return AWindow!=NULL && qobject_cast<IMultiUserChatWindow *>(AWindow->instance())!=NULL;
+}
+
+QString MessageReactions::ownSenderId(IMessageWindow *AWindow) const
+{
+	if (AWindow == NULL)
+		return QString();
+	if (isGroupChatWindow(AWindow) && FMultiUserChats!=NULL)
+	{
+		// In a room the occupant nickname is the identity of the reactions.
+		IMultiUserChat *chat = FMultiUserChats->findMultiUserChat(AWindow->streamJid(),AWindow->contactJid());
+		if (chat!=NULL && !chat->nickname().isEmpty())
+			return chat->nickname();
+	}
+	return AWindow->streamJid().pBare();
+}
+
+IMessageWindow *MessageReactions::windowForViewWidget(IMessageViewWidget *AWidget) const
+{
+	if (AWidget == NULL)
+		return NULL;
+	if (FMessageWidgets)
+	{
+		foreach (IMessageChatWindow *window, FMessageWidgets->chatWindows())
+			if (window->viewWidget() == AWidget)
+				return window;
+	}
+	if (FMultiUserChats)
+	{
+		foreach (IMultiUserChatWindow *window, FMultiUserChats->multiChatWindows())
+			if (window->viewWidget() == AWidget)
+				return window;
+	}
+	return NULL;
 }
 
 QString MessageReactions::newAnchorToken()
@@ -497,7 +599,7 @@ void MessageReactions::pruneAnchors()
 			FAnchors.removeAt(i);
 }
 
-void MessageReactions::patchReactions(QTextBrowser *ABrowser, const QString &AMessageId, const QString &AHtml)
+void MessageReactions::patchReactions(QTextBrowser *ABrowser, const QString &AMessageId, const QString &AChatKey, const QString &AOwnSenderId)
 {
 	if (ABrowser==NULL || ABrowser->document()==NULL || AMessageId.isEmpty())
 		return;
@@ -518,6 +620,7 @@ void MessageReactions::patchReactions(QTextBrowser *ABrowser, const QString &AMe
 		if (anchor.browser.data()!=ABrowser || anchor.messageId!=AMessageId)
 			continue;
 
+		const QString html = isEnabled() ? reactionHtml(AChatKey,AMessageId,AOwnSenderId,!anchor.outgoing) : QString();
 		QTextDocument *document = ABrowser->document();
 		QTextCursor found = document->find(anchor.token);
 		if (found.isNull())
@@ -537,11 +640,11 @@ void MessageReactions::patchReactions(QTextBrowser *ABrowser, const QString &AMe
 			range.setPosition(frame->lastPosition()+1,QTextCursor::KeepAnchor);
 			range.removeSelectedText();
 		}
-		if (!AHtml.isEmpty())
+		if (!html.isEmpty())
 		{
 			QTextCursor insert(document);
 			insert.setPosition(position);
-			insert.insertHtml(AHtml);
+			insert.insertHtml(html);
 		}
 		changed = true;
 	}
@@ -563,20 +666,19 @@ void MessageReactions::patchChat(const Jid &AStreamJid, const Jid &AContactJid, 
 		return;
 
 	const QString key = chatKey(AStreamJid,AContactJid);
-	const QString html = isEnabled() ? reactionHtml(key,AMessageId) : QString();
 
 	if (FMessageWidgets)
 	{
 		foreach (IMessageChatWindow *window, FMessageWidgets->chatWindows())
-			if (window->viewWidget()!=NULL && chatKey(window->streamJid(),window->contactJid())==key)
-				patchReactions(qobject_cast<QTextBrowser *>(window->viewWidget()->styleWidget()),AMessageId,html);
+			if (window->viewWidget()!=NULL && chatKeyForWindow(window)==key)
+				patchReactions(qobject_cast<QTextBrowser *>(window->viewWidget()->styleWidget()),AMessageId,key,ownSenderId(window));
 	}
 
 	if (FMultiUserChats)
 	{
 		foreach (IMultiUserChatWindow *window, FMultiUserChats->multiChatWindows())
-			if (window->viewWidget()!=NULL && chatKey(window->streamJid(),window->contactJid())==key)
-				patchReactions(qobject_cast<QTextBrowser *>(window->viewWidget()->styleWidget()),AMessageId,html);
+			if (window->viewWidget()!=NULL && chatKeyForWindow(window)==key)
+				patchReactions(qobject_cast<QTextBrowser *>(window->viewWidget()->styleWidget()),AMessageId,key,ownSenderId(window));
 	}
 }
 
@@ -593,8 +695,9 @@ void MessageReactions::refreshOpenWindows()
 	{
 		QTextBrowser *browser = targets.at(i).first;
 		const QString messageId = targets.at(i).second;
-		const QString key = chatKeyForStyleWidget(browser);
-		patchReactions(browser,messageId,isEnabled() ? reactionHtml(key,messageId) : QString());
+		IMessageWindow *window = windowForStyleWidget(browser);
+		patchReactions(browser,messageId,window!=NULL ? chatKeyForWindow(window) : QString(),
+			window!=NULL ? ownSenderId(window) : QString());
 	}
 }
 
@@ -605,6 +708,324 @@ void MessageReactions::onOptionsChanged(const OptionsNode &ANode)
 
 	updateDiscoFeature();
 	refreshOpenWindows();
+}
+
+QStringList MessageReactions::recentReactions() const
+{
+	if (!FRecent.isEmpty())
+		return FRecent;
+	// The starting palette, replaced by the most recently used reactions.
+	return QStringList() << QString::fromUtf8("👍") << QString::fromUtf8("❤️")
+		<< QString::fromUtf8("😂") << QString::fromUtf8("😮") << QString::fromUtf8("😢")
+		<< QString::fromUtf8("😡") << QString::fromUtf8("🎉") << QString::fromUtf8("👀");
+}
+
+void MessageReactions::rememberRecentReaction(const QString &AEmoji)
+{
+	if (AEmoji.isEmpty())
+		return;
+	FRecent.removeAll(AEmoji);
+	FRecent.prepend(AEmoji);
+	while (FRecent.count() > REACTIONS_RECENTCOUNT)
+		FRecent.removeLast();
+	scheduleStateSave();
+}
+
+bool MessageReactions::messageAtPosition(IMessageViewWidget *AWidget, const QPoint &APosition, QString &AMessageId, bool &AOutgoing) const
+{
+	AMessageId.clear();
+	AOutgoing = false;
+	if (AWidget==NULL || AWidget->instance()==NULL)
+		return false;
+
+	QTextBrowser *browser = qobject_cast<QTextBrowser *>(AWidget->styleWidget());
+	if (browser==NULL || browser->document()==NULL)
+		return false;
+
+	const QPoint point = browser->mapFromGlobal(AWidget->instance()->mapToGlobal(APosition));
+	const QTextCursor click = browser->cursorForPosition(point);
+	QTextDocument *document = browser->document();
+
+	// The click may land in a nested frame (the reaction chips themselves):
+	// climb to the top level frame of the content, the anchor belongs to it.
+	const QTextFrame *clickFrame = document->frameAt(click.position());
+	while (clickFrame!=NULL && clickFrame->parentFrame()!=NULL && clickFrame->parentFrame()!=document->rootFrame())
+		clickFrame = clickFrame->parentFrame();
+
+	for (int i=0; i<FAnchors.count(); i++)
+	{
+		const ReactionAnchor &anchor = FAnchors.at(i);
+		if (anchor.browser.data() != browser)
+			continue;
+
+		QTextCursor found = document->find(anchor.token);
+		if (found.isNull())
+			continue;
+
+		// The chat style renders every message as a table: the clicked message
+		// is the one whose frame contains the anchor. The plain style has no
+		// tables, there the anchor shares the text block with the message.
+		const QTextFrame *anchorFrame = document->frameAt(found.selectionEnd());
+		while (anchorFrame!=NULL && anchorFrame->parentFrame()!=NULL && anchorFrame->parentFrame()!=document->rootFrame())
+			anchorFrame = anchorFrame->parentFrame();
+		if ((clickFrame!=document->rootFrame() && clickFrame==anchorFrame) || found.block()==click.block())
+		{
+			AMessageId = anchor.messageId;
+			AOutgoing = anchor.outgoing;
+			return true;
+		}
+	}
+	return false;
+}
+
+QString MessageReactions::targetIdForMessage(const QString &AChatKey, const QString &AMessageId) const
+{
+	// The peers may have asked for the <origin-id/> of the message, the
+	// document anchor is bound to the stanza id.
+	QHash<QString, QHash<QString, QString> >::const_iterator chat = FAliases.constFind(AChatKey);
+	if (chat != FAliases.constEnd())
+	{
+		for (QHash<QString, QString>::const_iterator it=chat->constBegin(); it!=chat->constEnd(); ++it)
+			if (it.value() == AMessageId)
+				return it.key();
+	}
+	return AMessageId;
+}
+
+QStringList MessageReactions::ownReactions(const QString &AChatKey, const QString &AMessageId, const QString &AOwnSenderId) const
+{
+	QHash<QString, QHash<QString, MessageEntry> >::const_iterator chat = FReactions.constFind(AChatKey);
+	if (chat == FReactions.constEnd())
+		return QStringList();
+	QHash<QString, MessageEntry>::const_iterator message = chat->constFind(AMessageId);
+	if (message == chat->constEnd())
+		return QStringList();
+	return message->senders.value(AOwnSenderId);
+}
+
+void MessageReactions::watchWindow(IMessageWindow *AWindow)
+{
+	if (AWindow!=NULL && AWindow->viewWidget()!=NULL && AWindow->viewWidget()->instance()!=NULL)
+		connect(AWindow->viewWidget()->instance(),SIGNAL(viewContextMenu(const QPoint &, Menu *)),
+			this,SLOT(onViewContextMenu(const QPoint &, Menu *)),Qt::UniqueConnection);
+}
+
+void MessageReactions::onChatWindowCreated(IMessageChatWindow *AWindow)
+{
+	watchWindow(AWindow);
+}
+
+void MessageReactions::onMultiChatWindowCreated(IMultiUserChatWindow *AWindow)
+{
+	watchWindow(AWindow);
+}
+
+void MessageReactions::onViewContextMenu(const QPoint &APosition, Menu *AMenu)
+{
+	IMessageViewWidget *view = qobject_cast<IMessageViewWidget *>(sender());
+	if (view==NULL || AMenu==NULL || !isEnabled())
+		return;
+
+	IMessageWindow *window = windowForViewWidget(view);
+	QString messageId;
+	bool outgoing = false;
+	if (window==NULL || !messageAtPosition(view,APosition,messageId,outgoing) || messageId.isEmpty())
+		return;
+
+	// A reaction to an own message is not offered: the reaction of the user is
+	// drawn in the same row anyway.
+	if (outgoing)
+		return;
+
+	addReactionMenu(AMenu,window,messageId,true);
+}
+
+void MessageReactions::addReactionMenu(Menu *AMenu, IMessageWindow *AWindow, const QString &AMessageId, bool AAsSubmenu)
+{
+	if (AMenu==NULL || AWindow==NULL || AMessageId.isEmpty())
+		return;
+
+	FMenuWindow = AWindow->instance();
+	FMenuMessageId = AMessageId;
+
+	Menu *menu = AMenu;
+	if (AAsSubmenu)
+	{
+		menu = new Menu(AMenu);
+		menu->setTitle(tr("Reactions"));
+		AMenu->addAction(menu->menuAction(),AG_MWVWCM_REACTIONS);
+	}
+
+	const QStringList own = ownReactions(chatKeyForWindow(AWindow),AMessageId,ownSenderId(AWindow));
+	foreach (const QString &emoji, recentReactions())
+	{
+		Action *action = new Action(menu);
+		action->setText(own.contains(emoji) ? emoji+QString::fromUtf8("  ✓") : emoji);
+		action->setData(Action::DR_Parametr1,emoji);
+		connect(action,SIGNAL(triggered(bool)),SLOT(onReactionActionTriggered()));
+		menu->addAction(action,AG_MWVWCM_REACTIONS);
+	}
+
+	Action *custom = new Action(menu);
+	custom->setText(tr("More reactions…"));
+	connect(custom,SIGNAL(triggered(bool)),SLOT(onCustomReactionTriggered()));
+	menu->addAction(custom,AG_MWVWCM_REACTIONS+1);
+
+	Action *remove = new Action(menu);
+	remove->setText(tr("Remove my reaction"));
+	remove->setEnabled(!own.isEmpty());
+	connect(remove,SIGNAL(triggered(bool)),SLOT(onRemoveReactionTriggered()));
+	menu->addAction(remove,AG_MWVWCM_REACTIONS+2);
+}
+
+void MessageReactions::onReactionActionTriggered()
+{
+	Action *action = qobject_cast<Action *>(sender());
+	IMessageWindow *window = findWindowForPage(FMenuWindow.data());
+	if (action==NULL || window==NULL || FMenuMessageId.isEmpty())
+		return;
+
+	const QString emoji = action->data(Action::DR_Parametr1).toString();
+	QStringList emojis = ownReactions(chatKeyForWindow(window),FMenuMessageId,ownSenderId(window));
+	if (!emoji.isEmpty() && !emojis.contains(emoji))
+		emojis.append(emoji);
+	sendReaction(window,FMenuMessageId,emojis);
+}
+
+void MessageReactions::onCustomReactionTriggered()
+{
+	IMessageWindow *window = findWindowForPage(FMenuWindow.data());
+	if (window==NULL || FMenuMessageId.isEmpty())
+		return;
+
+	// The dialog is owned by the chat window: a parentless modal dialog can be
+	// pushed below the main window and then blocks the whole application.
+	const QString emoji = ReactionPickerDialog::selectEmoji(window->instance());
+	if (emoji.isEmpty())
+		return;
+
+	QStringList emojis = ownReactions(chatKeyForWindow(window),FMenuMessageId,ownSenderId(window));
+	if (!emojis.contains(emoji))
+		emojis.append(emoji);
+	sendReaction(window,FMenuMessageId,emojis);
+}
+
+void MessageReactions::onRemoveReactionTriggered()
+{
+	IMessageWindow *window = findWindowForPage(FMenuWindow.data());
+	if (window!=NULL && !FMenuMessageId.isEmpty())
+		sendReaction(window,FMenuMessageId,QStringList());
+}
+
+IMessageWindow *MessageReactions::findWindowForPage(QWidget *APage) const
+{
+	if (APage == NULL)
+		return NULL;
+	if (FMessageWidgets)
+	{
+		foreach (IMessageChatWindow *window, FMessageWidgets->chatWindows())
+			if (window->instance() == APage)
+				return window;
+	}
+	if (FMultiUserChats)
+	{
+		foreach (IMultiUserChatWindow *window, FMultiUserChats->multiChatWindows())
+			if (window->instance() == APage)
+				return window;
+	}
+	return NULL;
+}
+
+void MessageReactions::sendReaction(IMessageWindow *AWindow, const QString &AMessageId, const QStringList &AEmojis)
+{
+	if (!isEnabled() || FStanzaProcessor==NULL || AWindow==NULL || AMessageId.isEmpty())
+		return;
+	loadState();
+
+	const QString key = chatKeyForWindow(AWindow);
+	const QString ownId = ownSenderId(AWindow);
+	const bool groupchat = isGroupChatWindow(AWindow);
+
+	// The stanza is sent directly: it must not be displayed nor processed by
+	// the message pipeline, only the peers and the server archive see it.
+	Stanza stanza(STANZA_KIND_MESSAGE);
+	stanza.setUniqueId();
+	stanza.setType(groupchat ? QStringLiteral("groupchat") : QStringLiteral("chat"));
+	stanza.setTo(AWindow->contactJid().pBare());
+	QDomElement reactions = stanza.addElement("reactions",NS_MESSAGE_REACTIONS);
+	reactions.setAttribute("id",targetIdForMessage(key,AMessageId));
+	foreach (const QString &emoji, AEmojis)
+	{
+		QDomElement reaction = stanza.createElement("reaction",NS_MESSAGE_REACTIONS);
+		reaction.appendChild(stanza.createTextNode(emoji));
+		reactions.appendChild(reaction);
+	}
+	stanza.addElement("store",NS_MESSAGE_HINTS);
+
+	if (!FStanzaProcessor->sendStanzaOut(AWindow->streamJid(),stanza))
+	{
+		LOG_STRM_WARNING(AWindow->streamJid(),QString("Failed to send message reactions, to=%1, id=%2")
+			.arg(AWindow->contactJid().bare(),AMessageId));
+		return;
+	}
+
+	// The set is applied immediately; a type=error answer with the id of this
+	// stanza restores the previous set of the user.
+	PendingSend pending;
+	pending.chatKey = key;
+	pending.messageId = AMessageId;
+	pending.ownSenderId = ownId;
+	pending.previous = ownReactions(key,AMessageId,ownId);
+	pending.time = QDateTime::currentMSecsSinceEpoch();
+	FPendingSends.insert(stanza.id(),pending);
+	const qint64 limit = QDateTime::currentMSecsSinceEpoch()-REACTIONS_PENDINGSENDTIME;
+	for (QHash<QString, PendingSend>::iterator it=FPendingSends.begin(); it!=FPendingSends.end(); )
+	{
+		if (it.value().time < limit)
+			it = FPendingSends.erase(it);
+		else
+			++it;
+	}
+
+	applyReactions(key,AMessageId,ownId,AEmojis);
+	patchChat(AWindow->streamJid(),AWindow->contactJid(),AMessageId);
+	if (!AEmojis.isEmpty())
+		rememberRecentReaction(AEmojis.last());
+}
+
+void MessageReactions::revertPendingSend(const Message &AMessage)
+{
+	QHash<QString, PendingSend>::iterator it = FPendingSends.find(AMessage.id());
+	if (it == FPendingSends.end())
+		return;
+
+	const PendingSend pending = it.value();
+	FPendingSends.erase(it);
+	LOG_INFO(QString("Message reactions were rejected by the peer, id=%1").arg(pending.messageId));
+
+	applyReactions(pending.chatKey,pending.messageId,pending.ownSenderId,pending.previous);
+	const int separator = pending.chatKey.indexOf('\n');
+	if (separator > 0)
+		patchChat(Jid(pending.chatKey.left(separator)),Jid(pending.chatKey.mid(separator+1)),pending.messageId);
+}
+
+bool MessageReactions::messageViewUrlOpen(int AOrder, IMessageViewWidget *AWidget, const QUrl &AUrl)
+{
+	Q_UNUSED(AOrder);
+	if (AUrl.scheme().compare(QString::fromLatin1(REACTIONS_SCHEME),Qt::CaseInsensitive) != 0)
+		return false;
+
+	// The plus chip of the reaction row: open the palette at the cursor.
+	const QString messageId = QUrl::fromPercentEncoding(AUrl.path().toLatin1());
+	IMessageWindow *window = windowForViewWidget(AWidget);
+	if (!isEnabled() || window==NULL || messageId.isEmpty())
+		return true;
+
+	Menu *menu = new Menu(AWidget->instance());
+	menu->setAttribute(Qt::WA_DeleteOnClose,true);
+	addReactionMenu(menu,window,messageId,false);
+	menu->popup(QCursor::pos());
+	return true;
 }
 
 QString MessageReactions::stateFilePath() const
@@ -631,6 +1052,13 @@ void MessageReactions::loadState()
 	{
 		LOG_WARNING(QString("Failed to parse message reactions state: %1").arg(error.errorString()));
 		return;
+	}
+
+	foreach(const QJsonValue &value, doc.object().value("recent").toArray())
+	{
+		const QString emoji = value.toString();
+		if (!emoji.isEmpty() && !FRecent.contains(emoji))
+			FRecent.append(emoji);
 	}
 
 	foreach(const QJsonValue &value, doc.object().value("messages").toArray())
@@ -706,6 +1134,7 @@ void MessageReactions::saveState() const
 
 	QJsonObject root;
 	root.insert("version",1);
+	root.insert("recent",QJsonArray::fromStringList(FRecent));
 	root.insert("messages",messages);
 
 	QSaveFile file(filePath);

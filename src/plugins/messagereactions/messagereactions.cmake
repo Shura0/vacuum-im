@@ -1,2 +1,2 @@
-set(SOURCES messagereactions.cpp)
-set(HEADERS messagereactions.h)
+set(SOURCES messagereactions.cpp reactionpickerdialog.cpp)
+set(HEADERS messagereactions.h reactionpickerdialog.h)
