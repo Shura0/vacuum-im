@@ -144,3 +144,10 @@
 	font-size : 90%;
 }
 
+
+/* XEP-0444 message reactions, shown on their own line under the body */
+.vacuum-reactions
+{
+	color : #607d8b;
+	font-size : 90%;
+}

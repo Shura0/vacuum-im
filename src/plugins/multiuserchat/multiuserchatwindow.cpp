@@ -1731,6 +1731,18 @@ bool MultiUserChatWindow::showMultiChatStatusCodes(const QList<int> &ACodes, con
 	return false;
 }
 
+// XEP-0444 refers to a groupchat message by the stanza id assigned by the room
+// (XEP-0359 <stanza-id by='room@server'/>), not by the id chosen by the sender,
+// so the style layer has to know that identifier to attach the reactions to
+// the message. Messages of the other types keep their own stanza id.
+static QString messageStanzaId(const Jid &ARoomJid, const Message &AMessage)
+{
+	QDomElement sidElem = AMessage.stanza().firstElement("stanza-id",NS_STANZA_ID);
+	if (!sidElem.isNull() && Jid(sidElem.attribute("by")).pBare()==ARoomJid.pBare())
+		return sidElem.attribute("id");
+	return AMessage.id();
+}
+
 void MultiUserChatWindow::showMultiChatUserMessage(const Message &AMessage, const QString &ANick)
 {
 	if (FMessageStyleManager)
@@ -1741,6 +1753,7 @@ void MultiUserChatWindow::showMultiChatUserMessage(const Message &AMessage, cons
 		IMessageStyleContentOptions options;
 		options.kind = IMessageStyleContentOptions::KindMessage;
 		options.type = IMessageStyleContentOptions::TypeGroupchat;
+		options.messageId = messageStanzaId(FMultiChat->roomJid(),AMessage);
 
 		if (AMessage.isDelayed())
 			options.type |= IMessageStyleContentOptions::TypeHistory;
@@ -1953,6 +1966,7 @@ void MultiUserChatWindow::showPrivateChatMessage(IMessageChatWindow *AWindow, co
 		IMessageStyleContentOptions options;
 		options.kind = IMessageStyleContentOptions::KindMessage;
 		options.type = IMessageStyleContentOptions::TypeEmpty;
+		options.messageId = AMessage.id();
 
 		options.time = AMessage.dateTime();
 		if (options.time.secsTo(FWindowStatus.value(AWindow->viewWidget()).createTime)>HISTORY_TIME_DELTA)

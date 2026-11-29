@@ -27,4 +27,9 @@
 #define MSMC_MARK_OMEMO_FAILED              "vacuum-marks-omemo-failed"
 #define MSMC_MARK_OMEMO_UNTRUSTED           "vacuum-marks-omemo-untrusted"
 
+// The reactions line under the message body (XEP-0444). It is not a mark of
+// the same line: the plugin emits a line break and its own anchors, so the
+// class only defines the appearance of the summarized reactions.
+#define MSMC_MARK_REACTIONS                 "vacuum-reactions"
+
 #endif // MESSAGEMARKS_H

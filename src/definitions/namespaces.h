@@ -106,6 +106,7 @@
 #define NS_MESSAGE_MARKERS                       "urn:xmpp:chat-markers:0"
 #define NS_MESSAGE_CORRECT                       "urn:xmpp:message-correct:0"
 #define NS_MESSAGE_MARKUP                        "urn:xmpp:markup:0"
+#define NS_MESSAGE_REACTIONS                     "urn:xmpp:reactions:0"
 #define NS_MESSAGE_DISPLAYED_SYNC                "urn:xmpp:mds:displayed:0"
 #define NS_STANZA_ID                             "urn:xmpp:sid:0"
 

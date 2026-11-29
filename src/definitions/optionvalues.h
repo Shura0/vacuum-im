@@ -135,6 +135,8 @@
 #define OPV_MESSAGES_DISPLAYEDSYNCENABLED               "messages.displayed-sync-enabled"
 // MessageCorrect
 #define OPV_MESSAGES_MESSAGECORRECTENABLED              "messages.message-correct-enabled"
+// MessageReactions
+#define OPV_MESSAGES_REACTIONSENABLED                   "messages.reactions-enabled"
 // NormalMessageHandler
 #define OPV_MESSAGES_UNNOTIFYALLNORMAL                  "messages.unnotify-all-normal-messages"
 // MessageStyles
