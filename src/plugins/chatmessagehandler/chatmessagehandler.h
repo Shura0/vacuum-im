@@ -3,6 +3,7 @@
 
 #define CHATMESSAGEHANDLER_UUID "{b60cc0e4-8006-4909-b926-fcb3cbc506f0}"
 
+#include <QPointer>
 #include <QSet>
 #include <QTimer>
 #include <QObject>
@@ -104,11 +105,13 @@ protected:
 	bool isSelectionAccepted(const QList<IRosterIndex *> &ASelected) const;
 	QMap<Jid, QList<Jid> > getSortedAddresses(const QMultiMap<Jid,Jid> &AAddresses) const;
 	void selectBestAddress(IMessageChatWindow *AWindow);
+	Jid activeStreamForBare(const Jid &ABareJid) const;
 protected slots:
 	// Emitted when the end-to-end encryption plugin is being destroyed
 	void onEndToEndEncryptionDestroyed(QObject *AObject);
 	void onWindowActivated();
 	void onMainWindowFirstShown();
+	void onActiveStreamAppended(const Jid &AStreamJid);
 	void onWindowClosed();
 	void onWindowDestroyed();
 	void onWindowAddressChanged();
@@ -171,6 +174,13 @@ private:
 private:
 	QTimer FCatchUpTimer;
 	QSet<Jid> FCatchUpStreams;
+private:
+	// The last chat is restored before the account is connected: the stream
+	// JID of the previous session carries a resource which does not exist
+	// anymore, the window has to be rebound when the stream comes up.
+	Jid FLastChatStreamBare;
+	Jid FLastChatContact;
+	QPointer<QWidget> FLastChatPage;
 };
 
 #endif // CHATMESSAGEHANDLER_H

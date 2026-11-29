@@ -182,6 +182,7 @@ bool ChatMessageHandler::initConnections(IPluginManager *APluginManager, int &AI
 		FMessageProcessor = qobject_cast<IMessageProcessor *>(plugin->instance());
 		if (FMessageProcessor)
 			connect(FMessageProcessor->instance(),SIGNAL(activeStreamRemoved(const Jid &)),SLOT(onActiveStreamRemoved(const Jid &)));
+			connect(FMessageProcessor->instance(),SIGNAL(activeStreamAppended(const Jid &)),SLOT(onActiveStreamAppended(const Jid &)));
 	}
 
 	plugin = APluginManager->pluginInterface("IMainWindowPlugin").value(0,NULL);
@@ -611,16 +612,58 @@ void ChatMessageHandler::onMainWindowFirstShown()
 	const Jid contactJid = Jid(Options::node(OPV_MESSAGES_LASTCHAT_CONTACT).value().toString()).bare();
 	if (streamJid.isValid() && contactJid.isValid())
 	{
-		QTimer::singleShot(0, this, [this, streamJid, contactJid]() {
-			IMessageChatWindow *window = getWindow(streamJid, contactJid);
+		// The stored stream JID is the full JID of the previous session. When
+		// the server assigns a new resource on every login, the restored
+		// window would be bound to a stream which does not exist anymore (no
+		// roster entry, no presence). Prefer the active stream of the account,
+		// otherwise remember the window and rebind it once the stream is up.
+		const Jid activeStream = activeStreamForBare(streamJid.pBare());
+		const Jid windowStream = activeStream.isValid() ? activeStream : streamJid;
+		QTimer::singleShot(0, this, [this, windowStream, streamJid, contactJid, activeStream]() {
+			IMessageChatWindow *window = getWindow(windowStream, contactJid);
 			if (window != NULL)
 			{
+				if (!activeStream.isValid())
+				{
+					FLastChatStreamBare = streamJid.pBare();
+					FLastChatContact = contactJid;
+					FLastChatPage = window->instance();
+				}
 				// getWindow() creates a top-level ChatWindow which is only
 				// attached to the tab window by assignTabPage(); checking
 				// isWindow() here would skip the restore of every new window.
 				window->showTabPage();
 			}
 		});
+	}
+}
+
+Jid ChatMessageHandler::activeStreamForBare(const Jid &ABareJid) const
+{
+	if (FMessageProcessor)
+	{
+		foreach (const Jid &streamJid, FMessageProcessor->activeStreams())
+			if (streamJid.pBare() == ABareJid.pBare())
+				return streamJid;
+	}
+	return Jid::null;
+}
+
+void ChatMessageHandler::onActiveStreamAppended(const Jid &AStreamJid)
+{
+	if (FLastChatPage.isNull() || !FLastChatStreamBare.isValid() || AStreamJid.pBare()!=FLastChatStreamBare.pBare())
+		return;
+
+	foreach (IMessageChatWindow *window, FMessageWidgets->chatWindows())
+	{
+		if (window->instance()==FLastChatPage && window->streamJid()!=AStreamJid)
+		{
+			window->address()->setAddress(AStreamJid,FLastChatContact);
+			FLastChatPage.clear();
+			FLastChatStreamBare = Jid::null;
+			FLastChatContact = Jid::null;
+			break;
+		}
 	}
 }
 
