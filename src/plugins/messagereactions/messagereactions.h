@@ -76,8 +76,7 @@ protected:
 	{
 		QPointer<QTextBrowser> browser;
 		QString messageId;
-		QString startToken;
-		QString endToken;
+		QString token;
 	};
 protected:
 	bool isEnabled() const;
@@ -91,7 +90,7 @@ protected:
 	QString reactionHtml(const QString &AChatKey, const QString &AMessageId) const;
 	// Style document binding
 	QString chatKeyForStyleWidget(QWidget *AStyleWidget) const;
-	QString newAnchorToken(bool AEnd);
+	QString newAnchorToken();
 	void pruneAnchors();
 	void patchReactions(QTextBrowser *ABrowser, const QString &AMessageId, const QString &AHtml);
 	void patchChat(const Jid &AStreamJid, const Jid &AContactJid, const QString &AMessageId);

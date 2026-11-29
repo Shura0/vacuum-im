@@ -151,3 +151,11 @@
 	color : #607d8b;
 	font-size : 90%;
 }
+
+/* Every reaction is a separate cell: the border makes the chips readable on
+   top of the separator line of this variant. */
+.vacuum-reaction
+{
+	border : 1px solid #8aa0ae;
+	background-color : #eef3f6;
+}

@@ -11,6 +11,7 @@
 #include <QTextBrowser>
 #include <QTextCursor>
 #include <QTextDocument>
+#include <QTextFrame>
 #include <algorithm>
 
 #include <definitions/messageeditororders.h>
@@ -34,19 +35,36 @@
 // marks plugins use U+200B..U+200D and U+2060..U+206F for their own tokens, so
 // the reaction tokens carry a fixed two character prefix and are two
 // characters longer than the counter tokens of the message correction plugin.
-static QString reactionAnchorToken(quint64 ASeed, bool AEnd)
+static QString reactionAnchorToken(quint64 ASeed)
 {
 	static const ushort keys[] = {0x2060,0x2061,0x2062,0x2063,0x2064,0x2065,0x2066,0x2067,
 		0x2068,0x2069,0x206A,0x206B,0x206C,0x206D,0x206E,0x206F};
 	QString token;
 	token += QChar(0x206F);
-	token += QChar(AEnd ? 0x206E : 0x206D);
+	token += QChar(0x206D);
 	for (int i=0; i<6; i++)
 	{
 		token += QChar(keys[ASeed % 16]);
 		ASeed /= 16;
 	}
 	return token;
+}
+
+// The reactions are a nested table inside the message cell. The anchor token
+// stays in the text block of the message, the table is the frame that starts
+// right after it (a trailing token would add an empty line below the chips).
+static QTextFrame *reactionFrameAt(QTextDocument *ADocument, int APosition)
+{
+	QTextFrame *frame = ADocument->frameAt(APosition);
+	if (frame == NULL)
+		return NULL;
+	if (frame!=ADocument->rootFrame()
+		&& (frame->firstPosition()==APosition || frame->firstPosition()==APosition+1))
+		return frame;
+	foreach (QTextFrame *child, frame->childFrames())
+		if (child->firstPosition()==APosition || child->firstPosition()==APosition+1)
+			return child;
+	return NULL;
 }
 
 MessageReactions::MessageReactions()
@@ -239,17 +257,16 @@ QString MessageReactions::messageStyleContentSlot(int AOrder, QWidget *AWidget, 
 	loadState();
 	pruneAnchors();
 
-	// The anchors pin the reaction line of this message in the style document:
-	// a later reaction rewrites the text between them, an empty summary keeps
-	// them invisible until the first reaction arrives.
+	// The anchor pins the reactions of this message in the style document: a
+	// later reaction replaces the table which follows it. When there are no
+	// reactions the anchor stays alone in the text and nothing is drawn.
 	ReactionAnchor anchor;
 	anchor.browser = browser;
 	anchor.messageId = AOptions.messageId;
-	anchor.startToken = newAnchorToken(false);
-	anchor.endToken = newAnchorToken(true);
+	anchor.token = newAnchorToken();
 	FAnchors.append(anchor);
 
-	return anchor.startToken + reactionHtml(key,AOptions.messageId) + anchor.endToken;
+	return anchor.token + reactionHtml(key,AOptions.messageId);
 }
 
 bool MessageReactions::isEnabled() const
@@ -424,21 +441,25 @@ QString MessageReactions::reactionHtml(const QString &AChatKey, const QString &A
 		foreach (const QString &emoji, emojis)
 			counts[emoji]++;
 
-	QStringList parts;
+	QStringList cells;
 	foreach (const QString &emoji, message->emojiOrder)
 	{
 		const int count = counts.value(emoji);
-		if (count <= 0 || parts.count() >= REACTIONS_MAXEMOJISINLINE)
+		if (count <= 0 || cells.count() >= REACTIONS_MAXEMOJISINLINE)
 			continue;
-		parts.append(count>1 ? QString("%1 %2").arg(emoji.toHtmlEscaped()).arg(count) : emoji.toHtmlEscaped());
+		const QString text = count>1 ? QString("%1 %2").arg(emoji.toHtmlEscaped()).arg(count) : emoji.toHtmlEscaped();
+		// Every reaction is a table cell: a cell is the only inline element
+		// which Qt's rich text engine draws a border and a background for.
+		cells.append(QString("<td class=\"%1\">&nbsp;%2&nbsp;</td>").arg(MSMC_MARK_REACTION,text));
 	}
 
-	if (parts.isEmpty())
+	if (cells.isEmpty())
 		return QString();
 
 	// The reactions open their own line inside the message cell, after the
 	// copyable body bounds, so they are not copied with the message text.
-	return QString("<br/><span class=\"%1\">%2</span>").arg(MSMC_MARK_REACTIONS,parts.join("&nbsp;&nbsp;"));
+	return QString("<table class=\"%1\" cellspacing=\"3\" cellpadding=\"0\"><tr>%2</tr></table>")
+		.arg(MSMC_MARK_REACTIONS,cells.join(QString()));
 }
 
 QString MessageReactions::chatKeyForStyleWidget(QWidget *AStyleWidget) const
@@ -463,10 +484,10 @@ QString MessageReactions::chatKeyForStyleWidget(QWidget *AStyleWidget) const
 	return QString();
 }
 
-QString MessageReactions::newAnchorToken(bool AEnd)
+QString MessageReactions::newAnchorToken()
 {
 	FTokenSeed++;
-	return reactionAnchorToken(FTokenSeed,AEnd);
+	return reactionAnchorToken(FTokenSeed);
 }
 
 void MessageReactions::pruneAnchors()
@@ -498,8 +519,8 @@ void MessageReactions::patchReactions(QTextBrowser *ABrowser, const QString &AMe
 			continue;
 
 		QTextDocument *document = ABrowser->document();
-		QTextCursor start = document->find(anchor.startToken);
-		if (start.isNull())
+		QTextCursor found = document->find(anchor.token);
+		if (found.isNull())
 		{
 			// The message was trimmed out of the document or the whole content
 			// was rendered again: the anchor is not usable anymore.
@@ -507,20 +528,21 @@ void MessageReactions::patchReactions(QTextBrowser *ABrowser, const QString &AMe
 			continue;
 		}
 
-		QTextCursor end = document->find(anchor.endToken,start.selectionEnd());
-		if (end.isNull())
+		const int position = found.selectionEnd();
+		QTextFrame *frame = reactionFrameAt(document,position);
+		if (frame != NULL)
 		{
-			FAnchors.removeAt(i);
-			continue;
-		}
-
-		QTextCursor range(document);
-		range.setPosition(start.selectionEnd());
-		range.setPosition(end.selectionStart(),QTextCursor::KeepAnchor);
-		if (AHtml.isEmpty())
+			QTextCursor range(document);
+			range.setPosition(frame->firstPosition());
+			range.setPosition(frame->lastPosition()+1,QTextCursor::KeepAnchor);
 			range.removeSelectedText();
-		else
-			range.insertHtml(AHtml);
+		}
+		if (!AHtml.isEmpty())
+		{
+			QTextCursor insert(document);
+			insert.setPosition(position);
+			insert.insertHtml(AHtml);
+		}
 		changed = true;
 	}
 

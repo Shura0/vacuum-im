@@ -814,14 +814,25 @@ bool MessageCorrect::patchCorrectedMessage(QTextBrowser *ABrowser, ContentTrace 
 
 	// Try to replace only the body of the displayed message, so the header
 	// with the sender and time of the first version stays in the place.
-	// The previous content ends with its whole block, not with the end token:
+	// The previous content ends with its whole frame, not with the end token:
 	// the mark plugins append their own anchors after the token of this
-	// plugin, so the token is not the last character of the block. A range
-	// which starts in the middle of that block makes Qt remove the whole
-	// frame, dropping the previous message from the document.
-	const QTextCursor prevContentToken = targetIndex>0 ? document->find(ATrace->slotList.at(targetIndex-1).endToken) : QTextCursor();
-	const QTextBlock prevContentBlock = prevContentToken.isNull() ? QTextBlock() : document->findBlock(prevContentToken.selectionEnd());
-	const int targetBlockStart = targetIndex>0 ? (prevContentBlock.isValid() ? prevContentBlock.position()+prevContentBlock.length() : prevContentToken.selectionEnd()) : 0;
+	// plugin and the reactions plugin appends a nested table, so the token is
+	// not the last character of the block. A range which starts in the middle
+	// of that block makes Qt remove the whole frame, dropping the previous
+	// message from the document.
+	int targetBlockStart = 0;
+	if (targetIndex > 0)
+	{
+		const QTextCursor prevContentToken = document->find(ATrace->slotList.at(targetIndex-1).endToken);
+		const QTextBlock prevContentBlock = prevContentToken.isNull() ? QTextBlock() : document->findBlock(prevContentToken.selectionEnd());
+		const QTextFrame *prevContentFrame = prevContentToken.isNull() ? NULL : document->frameAt(prevContentToken.selectionEnd());
+		if (prevContentFrame!=NULL && prevContentFrame!=document->rootFrame())
+			targetBlockStart = prevContentFrame->lastPosition()+1;
+		else if (prevContentBlock.isValid())
+			targetBlockStart = prevContentBlock.position()+prevContentBlock.length();
+		else
+			targetBlockStart = prevContentToken.selectionEnd();
+	}
 	const int newAnchorBlock = document->findBlock(newToken.selectionStart()).blockNumber();
 	const int oldAnchorBlock = oldBodyBlock.blockNumber();
 	QTextCursor newBodyStart = findBodyStart(document,FMessageBodies.value(AMessageId).trimmed(),appendContentStart,newToken.selectionStart(),newAnchorBlock);

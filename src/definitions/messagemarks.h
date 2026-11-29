@@ -27,9 +27,10 @@
 #define MSMC_MARK_OMEMO_FAILED              "vacuum-marks-omemo-failed"
 #define MSMC_MARK_OMEMO_UNTRUSTED           "vacuum-marks-omemo-untrusted"
 
-// The reactions line under the message body (XEP-0444). It is not a mark of
-// the same line: the plugin emits a line break and its own anchors, so the
-// class only defines the appearance of the summarized reactions.
+// The reactions line under the message body (XEP-0444). It is laid out as a
+// table of one-cell chips: a table cell is the only element Qt draws a border
+// and a background for, the style variant decides how the chips look.
 #define MSMC_MARK_REACTIONS                 "vacuum-reactions"
+#define MSMC_MARK_REACTION                  "vacuum-reaction"
 
 #endif // MESSAGEMARKS_H
