@@ -853,8 +853,8 @@ bool ImageViewer::messageStyleContentInsert(int AOrder, QWidget *AWidget, const 
 
 	struct AnchorMatch
 	{
-		int start;
-		int end;
+		qsizetype start;
+		qsizetype end;
 		QString href;
 	};
 	QList<AnchorMatch> matches;
