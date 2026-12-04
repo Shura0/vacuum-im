@@ -87,6 +87,7 @@ enum VimActionId
 	ActionEnterVisualLine,
 	ActionCopyNick,
 	ActionCopyJid,
+	ActionOpenLink,
 	Action__Count
 };
 
