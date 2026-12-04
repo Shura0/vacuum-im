@@ -92,7 +92,10 @@ Notable options:
 - `SPELLCHECKER_BACKEND=HUNSPELL|ENCHANT|ASPELL|NONE`
 - `INSTALL_SDK`, `INSTALL_DOCS`, `LANGS`, `FORCE_BUNDLED_MINIZIP`
 
-CI: `.github/workflows/build.yml` builds on ubuntu-24.04 with Qt 6.8 + Ninja.
+CI: `.github/workflows/build.yml` builds on ubuntu-24.04 with Qt 6.8 + Ninja,
+and its `deb` job builds a `.deb` on ubuntu-26.04 against the distribution Qt
+(6.10) with `cpack -G DEB` (install prefix `/usr`, `CPACK_*` set in
+`src/packages/package.cmake`).
 `.github/workflows/windows.yml` builds a portable Windows x64 tree on a
 windows-2022 runner (MSVC 2022, Qt 6.8, OpenSSL/libsrtp/Opus from vcpkg) and
 uploads it as an artifact. The Qt runtime is deployed by windeployqt from

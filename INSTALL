@@ -50,6 +50,16 @@
   cmake --install build --config Release
 
 
+[Debian/Ubuntu package]
+  The distribution Qt must satisfy the Qt 6.8 requirement (Ubuntu 26.04 ships
+  Qt 6.10), so configure with the standard /usr prefix and let CPack build the
+  package. dpkg-dev is needed for the automatic dependency list.
+  cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr -DINSTALL_SDK=OFF
+  cmake --build build
+  cd build && cpack -G DEB
+
+
 [Linux/Unix]
   * Default install prefix /usr/local
   * By default libvacuumutils.so is installed to /usr/local/lib. On some
