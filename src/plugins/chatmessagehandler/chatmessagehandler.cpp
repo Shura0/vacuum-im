@@ -1068,8 +1068,16 @@ void ChatMessageHandler::showStyledMessage(IMessageChatWindow *AWindow, const Me
 {
 	Message message = AMessage;
 	const int direction = message.data(MDR_MESSAGE_DIRECTION).toInt();
-	const bool wasEncrypted = !message.stanza().firstElement(QStringLiteral("encrypted"),
-		QStringLiteral("eu.siacs.conversations.axolotl")).isNull();
+	const QDomElement encryptedElem = message.stanza().firstElement(QStringLiteral("encrypted"),
+		QStringLiteral("eu.siacs.conversations.axolotl"));
+	const bool wasEncrypted = !encryptedElem.isNull();
+	// A payload-less OMEMO envelope is a key transport (session confirmation)
+	// with no message text.  Remote clients send one after each incoming
+	// pre-key message; such archived copies must not render as empty history
+	// bubbles.  This must be captured before decryptMessage() below, which
+	// removes <encrypted> from the stanza once the message is processed.
+	const bool keyTransport = wasEncrypted
+		&& encryptedElem.firstChildElement(QStringLiteral("payload")).isNull();
 	const QString originalBody = message.body();
 	if (FEndToEndEncryption == NULL && FPluginManager != NULL)
 	{
@@ -1089,6 +1097,8 @@ void ChatMessageHandler::showStyledMessage(IMessageChatWindow *AWindow, const Me
 	// or a failed decode leaves the body empty.
 	if (message.body().isEmpty() && !originalBody.isEmpty())
 		message.setBody(originalBody);
+	if (keyTransport && message.body().isEmpty())
+		return;
 	const int bodyAfter = message.body().length();
 
 	IMessageStyleContentOptions options;
