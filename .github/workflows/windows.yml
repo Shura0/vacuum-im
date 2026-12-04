@@ -1,0 +1,150 @@
+# Vacuum-IM: Windows build on a GitHub-hosted Windows runner.
+#
+# Produces a portable x64 build (vacuum.exe plus every Qt and plugin
+# dependency) as a workflow artifact, so no local Windows machine is needed.
+#
+# `cmake --install` deploys the Qt runtime itself (see
+# src/packages/windows/CMakeLists.txt, which runs windeployqt); this workflow
+# only adds what windeployqt does not know about: the vcpkg libraries used by
+# the omemo/jingle plugins and the MSVC runtime.
+
+name: Build (Windows)
+
+on:
+  workflow_dispatch:
+  push:
+  pull_request:
+
+jobs:
+  windows:
+    name: Qt 6.8 (windows-latest, MSVC x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path src/definitions/version.h `
+            -Pattern '#define\s+CLIENT_VERSION\s+"([^"]+)"').Matches[0].Groups[1].Value
+          "PACKAGE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Install Qt 6.8
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: 'win64_msvc2022_64'
+          modules: 'qtmultimedia'
+          cache: true
+
+      - name: Install crypto and codec libraries
+        shell: pwsh
+        run: vcpkg install openssl:x64-windows libsrtp:x64-windows opus:x64-windows
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows `
+            -DINSTALL_SDK=OFF `
+            -DPLUGIN_adiummessagestyle=OFF
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build build --config Release --parallel
+
+      - name: Install
+        shell: pwsh
+        run: cmake --install build --config Release --prefix "$env:GITHUB_WORKSPACE/dist"
+
+      - name: Copy non-Qt runtime DLLs
+        shell: pwsh
+        run: |
+          $dist = "$env:GITHUB_WORKSPACE/dist/vacuum"
+          $vcpkgBin = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin"
+          # OpenSSL is used by omemo and jingle, libsrtp2 and Opus by jingle.
+          foreach ($pattern in 'libssl-*.dll', 'libcrypto-*.dll', '*srtp*.dll', 'opus.dll') {
+            Get-ChildItem -Path $vcpkgBin -Filter $pattern -ErrorAction SilentlyContinue |
+              ForEach-Object { Copy-Item -Path $_.FullName -Destination $dist -Force }
+          }
+
+          # The MSVC runtime is not part of windeployqt's output.
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -property installationPath
+          $crtDir = Get-ChildItem -Path "$vsPath\VC\Redist\MSVC" -Directory |
+            Where-Object { $_.Name -match '^\d+\.' } |
+            Sort-Object { [version]$_.Name } -Descending |
+            ForEach-Object {
+              Get-ChildItem -Path "$($_.FullName)\x64" -Directory -Filter 'Microsoft.VC*.CRT' `
+                -ErrorAction SilentlyContinue
+            } |
+            Select-Object -First 1
+          if (-not $crtDir) {
+            throw "MSVC runtime directory not found under $vsPath"
+          }
+          Copy-Item -Path "$($crtDir.FullName)\*.dll" -Destination $dist -Force
+
+      - name: Check the staged tree
+        shell: pwsh
+        run: |
+          $required = @(
+            'dist/vacuum/vacuum.exe',
+            'dist/vacuum/vacuumutils.dll',
+            'dist/vacuum/Qt6Core.dll',
+            'dist/vacuum/Qt6Multimedia.dll',
+            'dist/vacuum/platforms/qwindows.dll',
+            'dist/vacuum/opus.dll',
+            'dist/vacuum/plugins/messagestyles.dll'
+          )
+          foreach ($file in $required) {
+            if (-not (Test-Path $file)) { throw "missing $file" }
+          }
+          $plugins = (Get-ChildItem 'dist/vacuum/plugins' -Filter *.dll).Count
+          if ($plugins -lt 50) { throw "only $plugins plugins were staged" }
+          Write-Host "staged $plugins plugins"
+
+          # Qt Multimedia has no usable audio without its backend plugin.
+          $mediaPluginCount = @(Get-ChildItem 'dist/vacuum/multimedia' -Filter *.dll -ErrorAction SilentlyContinue).Count
+          if ($mediaPluginCount -lt 1) { throw "Qt Multimedia plugins were not deployed" }
+
+          if (-not (Get-ChildItem 'dist/vacuum' -Filter '*srtp*.dll' -ErrorAction SilentlyContinue)) {
+            throw "libsrtp2 was not bundled"
+          }
+
+      - name: Smoke-test plugin loading
+        shell: pwsh
+        run: |
+          # LoadLibrary resolves the whole import table: jingle needs Qt
+          # Multimedia, OpenSSL and libsrtp2; omemo needs OpenSSL. Qt plugins
+          # and the Multimedia backend are not needed to load the DLL itself.
+          $dist = (Resolve-Path 'dist/vacuum').Path
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class NativeLoader {
+            [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)]
+            public static extern bool SetDllDirectoryW(string path);
+            [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)]
+            public static extern IntPtr LoadLibraryW(string path);
+          }
+          "@
+          if (-not [NativeLoader]::SetDllDirectoryW($dist)) {
+            throw "SetDllDirectory failed"
+          }
+          foreach ($plugin in 'jingle', 'omemo', 'filemessagearchive') {
+            $handle = [NativeLoader]::LoadLibraryW("$dist\plugins\$plugin.dll")
+            if ($handle -eq [IntPtr]::Zero) {
+              $code = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+              throw "$plugin.dll failed to load, Win32 error $code"
+            }
+            Write-Host "$plugin.dll and all of its dependencies loaded"
+          }
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vacuum-im-${{ env.PACKAGE_VERSION }}-windows-x64
+          path: dist/vacuum
+          if-no-files-found: error
+          retention-days: 14
