@@ -51,6 +51,10 @@ build/                  Local CMake build tree (git-ignored; contains scratch lo
 - **Interfaces are versioned UUIDs**; plugins declare `implements`,
   `dependences`, and `conflicts`, and exchange services via
   `IPluginManager::pluginInterface(...)` / `pluginInstance(uuid)`.
+- A plugin can set `IPluginInfo::enabledByDefault = false` to be shipped but
+  start disabled in a profile without plugin settings. The loader writes its
+  entry to `plugins.xml` with `enabled="false"` (so it still shows in the
+  plugin setup dialog) and skips initializing it; the `vimplugin` uses this.
 - **Essentials vs optional**: `plugins.cmake` groups plugins by
   `<name>_IS_ESSENTIAL`; the README lists plugins that must not be disabled
   (accountmanager, connectionmanager, mainwindow, roster*, stanza processor,
