@@ -1,5 +1,10 @@
 # Vacuum-IM: Windows build on a GitHub-hosted Windows runner.
 #
+# The runner is pinned to windows-2022 on purpose: `windows-latest` is now
+# windows-2025-vs2026 (Visual Studio 2026), where the "Visual Studio 17 2022"
+# generator cannot find an instance. windows-2022 also matches the Qt
+# win64_msvc2022_64 kit used below.
+#
 # Produces a portable x64 build (vacuum.exe plus every Qt and plugin
 # dependency) as a workflow artifact, so no local Windows machine is needed.
 #
@@ -17,8 +22,8 @@ on:
 
 jobs:
   windows:
-    name: Qt 6.8 (windows-latest, MSVC x64)
-    runs-on: windows-latest
+    name: Qt 6.8 (windows-2022, MSVC x64)
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
 
