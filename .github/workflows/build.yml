@@ -46,3 +46,41 @@ jobs:
 
       - name: Install
         run: cmake --install build --prefix "$PWD/install"
+
+  deb:
+    name: DEB package (ubuntu-26.04)
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # Ubuntu 26.04 ships Qt 6.10, which satisfies the Qt 6.8 requirement, so
+      # the package can depend on the distribution's Qt instead of bundling it.
+      - name: Install Qt 6 and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build dpkg-dev file \
+            qt6-base-dev qt6-base-dev-tools \
+            qt6-l10n-tools qt6-multimedia-dev qt6-svg-dev qt6-tools-dev \
+            libssl-dev libsrtp2-dev libx11-dev libxss-dev zlib1g-dev
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DINSTALL_SDK=OFF \
+            -DPLUGIN_adiummessagestyle=OFF
+
+      - name: Build
+        run: cmake --build build --parallel 4
+
+      - name: Build DEB package
+        run: cd build && cpack -G DEB
+
+      - name: Upload DEB package
+        uses: actions/upload-artifact@v4
+        with:
+          name: vacuum-im-deb
+          path: build/*.deb
+          if-no-files-found: error

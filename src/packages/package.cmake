@@ -39,6 +39,24 @@ if (NOT APPLE)
 endif (NOT APPLE)
 set(CPACK_RESOURCE_FILE_WELCOME "${CMAKE_SOURCE_DIR}/CHANGELOG")
 set(CPACK_PACKAGE_FILE_NAME "vacuum-im-${VERSION}-installer")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Vacuum-IM XMPP instant messaging client")
+
+if (UNIX AND NOT APPLE)
+	# Debian/Ubuntu package. Configure with -DCMAKE_INSTALL_PREFIX=/usr and run
+	# `cpack -G DEB` from the build directory.
+	set(CPACK_GENERATOR "DEB")
+	set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
+	set(CPACK_DEBIAN_PACKAGE_NAME "vacuum-im")
+	set(CPACK_DEBIAN_PACKAGE_SECTION "net")
+	set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
+	set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Vacuum-IM <vacuum-im@users.noreply.github.com>")
+	set(CPACK_DEBIAN_PACKAGE_HOMEPAGE "https://github.com/Vacuum-IM")
+	# Qt plugins are loaded at runtime, so dpkg-shlibdeps cannot see them.
+	set(CPACK_DEBIAN_PACKAGE_DEPENDS "qt6-qpa-plugins, libqt6sql6-sqlite, libopus0")
+	set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "qt6-translations-l10n")
+	set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+	set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+endif (UNIX AND NOT APPLE)
 
 include(CPack)
 
