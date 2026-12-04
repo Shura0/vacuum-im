@@ -57,7 +57,27 @@ jobs:
 
       - name: Build
         shell: pwsh
-        run: cmake --build build --config Release --parallel
+        run: |
+          # MSBuild interleaves parallel projects, so the failing one can be far
+          # above the end of the log. Keep the full output and repeat the error
+          # lines at the end of the step.
+          cmake --build build --config Release --parallel 2>&1 |
+            Tee-Object -FilePath build-output.log
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::group::Compiler and linker errors"
+            Select-String -Path build-output.log -Pattern 'error [A-Z]+[0-9]+' |
+              ForEach-Object { Write-Host $_.Line.Trim() }
+            Write-Host "::endgroup::"
+            exit $LASTEXITCODE
+          }
+
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-build-log
+          path: build-output.log
+          if-no-files-found: ignore
 
       - name: Install
         shell: pwsh
