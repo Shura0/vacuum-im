@@ -216,7 +216,12 @@ bool MediaEngine::initialize()
 
 bool MediaEngine::loadOpus()
 {
+#ifdef Q_OS_WIN
+	//Windows has no versioned soname: "opus" makes QLibrary load opus.dll.
+	FOpusLib->setFileName("opus");
+#else
 	FOpusLib->setFileName("libopus.so.0");
+#endif
 	if (!FOpusLib->load())
 	{
 		//Fall back to plain soname resolution on other platforms

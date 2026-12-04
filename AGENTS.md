@@ -89,6 +89,10 @@ Notable options:
 - `INSTALL_SDK`, `INSTALL_DOCS`, `LANGS`, `FORCE_BUNDLED_MINIZIP`
 
 CI: `.github/workflows/build.yml` builds on ubuntu-24.04 with Qt 6.8 + Ninja.
+`.github/workflows/windows.yml` builds a portable Windows x64 tree on a
+windows-latest runner (MSVC 2022, Qt 6.8, OpenSSL/libsrtp from vcpkg) and
+uploads it as an artifact. The Qt runtime is deployed by windeployqt from
+`src/packages/windows/CMakeLists.txt` during `cmake --install`.
 
 Outputs land in `build/plugins/*.so` and `build/` (loader). Plugins install to
 `<prefix>/lib/vacuum/plugins` (platform-dependent; see `src/make/config.cmake`).
