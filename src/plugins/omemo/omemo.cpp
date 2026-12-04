@@ -586,14 +586,41 @@ bool Omemo::messageReadWrite(int AOrder, const Jid &AStreamJid, Message &AMessag
 		QString::fromLatin1(OMEMO_NS));
 	if (!encrypted.isNull())
 	{
+		// A payload-less envelope is an OMEMO key transport: a bare ratchet key
+		// (session confirmation) with no message text.  Other clients of this
+		// account (e.g. Snikket) send one for every incoming pre-key message,
+		// addressed to the peer device only, so the "sent" carbon of it usually
+		// has no key for this device.  There is nothing to display either way,
+		// so it must not become a failed outgoing chat message.
+		//
+		// Reachability note: the incoming OMEMO stanza handle (SHO_MI_OMEMO_DECRYPT,
+		// order 90) runs processInbound() before MessageProcessor dispatches this
+		// editor and it removes <encrypted> on success, so a normally-decrypted
+		// message no longer has an envelope here and this branch is skipped (the
+		// id-keyed FMessageStatus short-circuit below handles it).  This path is
+		// the residual guard for the cases where processInbound() returns false but
+		// leaves the envelope in place - chiefly the "account not ready" early
+		// return, which stamps StatusFailed and would otherwise show a failed key
+		// transport.  A key transport that actually decrypts is consumed inside
+		// processInbound() itself.
+		const bool keyTransport = encrypted.firstChildElement(QStringLiteral("payload")).isNull();
+
 		// Make the stanza tree exclusive to this Message before decrypt-in-place
 		AMessage.detach();
 		if (processInbound(AStreamJid,AMessage.stanza()))
-			cacheOmemoTimeKeys(accountForStream(AStreamJid),AMessage.fromJid().bare(),
-				AMessage.dateTime(),AMessage.body().toUtf8());
+		{
+			if (!keyTransport)
+				cacheOmemoTimeKeys(accountForStream(AStreamJid),AMessage.fromJid().bare(),
+					AMessage.dateTime(),AMessage.body().toUtf8());
+		}
 		else if (messageStatus(AMessage.id()) != StatusUntrusted
 			&& messageStatus(AMessage.id()) != StatusIdentityChanged)
 		{
+			if (keyTransport)
+			{
+				LOG_STRM_DEBUG(AStreamJid,QString("OMEMO key transport from %1 consumed").arg(AMessage.fromJid().bare()));
+				return true;
+			}
 			setMessageStatus(AMessage.id(),StatusFailed);
 			markStanzaStatus(AMessage.stanza(),StatusFailed);
 		}
@@ -1010,6 +1037,17 @@ bool Omemo::processInbound(const Jid &AStreamJid, Stanza &AStanza, QString *APla
 		markStanzaStatus(AStanza,status);
 		LOG_STRM_DEBUG(AStreamJid,QString("OMEMO message decrypted, from=%1").arg(sender));
 		return true;
+	}
+
+	// A key transport has no payload by definition: another device just moved
+	// a ratchet key to the peer, usually without including this device.  That is
+	// not a decryption failure worth a chat message, so leave the body empty.
+	if (encrypted.firstChildElement(QStringLiteral("payload")).isNull())
+	{
+		if (APlainOut != nullptr)
+			APlainOut->clear();
+		LOG_STRM_DEBUG(AStreamJid,QString("OMEMO key transport from %1 not decrypted: %2").arg(sender,error));
+		return false;
 	}
 
 	// Do not overwrite the readable fallback body another client added: it
