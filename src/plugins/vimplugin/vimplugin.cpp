@@ -497,6 +497,9 @@ void VimPlugin::pluginInfo(IPluginInfo *APluginInfo)
 	// them next to the private chat windows
 	APluginInfo->dependences.append(QUuid(MULTIUSERCHAT_UUID));
 	APluginInfo->conflicts.append(QUuid(SHORTCUTMANAGER_UUID));
+	// The plugin replaces the shortcut manager, so it stays off until the user
+	// turns it on in the plugin setup dialog.
+	APluginInfo->enabledByDefault = false;
 }
 
 bool VimPlugin::initConnections(IPluginManager *APluginManager, int &AInitOrder)
