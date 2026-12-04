@@ -991,12 +991,15 @@ static QTextCursor visibleCharacterCursor(QTextCursor ACursor, const QList<QPair
 	while (ACursor.position() < document->characterCount())
 	{
 		const QChar ch = document->characterAt(ACursor.position());
-		// the message bounds markers are zero width, the frame boundary is
-		// not a real character, the paragraph separator ends a block: none of
-		// them can be covered by a visible block cursor
+		// The message bounds markers are zero width, the paragraph separator ends
+		// a block and the object-replacement glyph covers a picture: none of them
+		// is a place to draw a visible block cursor, so the caret walks off them.
+		// A soft LineSeparator (U+2028, the blank lines a multi-line message body
+		// is folded into) is deliberately NOT excluded: it is the only character
+		// on a blank wrapped line, and walking left off it pulled the caret back to
+		// the previous line, so J/Down could never step over an empty line.
 		if (!isVimMessageMarker(ch) && ch != QChar::ParagraphSeparator
-			&& ch != QChar::LineSeparator && ch != QChar::ObjectReplacementCharacter
-			&& ch != QChar(QChar::Null))
+			&& ch != QChar::ObjectReplacementCharacter && ch != QChar(QChar::Null))
 			break;
 		if (ACursor.position() <= 0)
 			break;
