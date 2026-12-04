@@ -50,7 +50,9 @@ implemented yet.
   unencrypted and queued messages are released as plaintext.
 - Every chat message has a small mark in the right-aligned marks slot,
   alongside delivery/read receipts and the edited pencil: green closed lock
-  = OMEMO encrypted, amber hourglass = waiting for keys, red warning =
+  = OMEMO encrypted, red closed lock = decrypted from a device you have
+  explicitly blocked (non-strict chats only; strict chats refuse to decrypt),
+  amber hourglass = waiting for keys, red warning =
   error, amber open lock = strict trust rejected the sender's device,
   red open lock = contact supports OMEMO but this message is
   plaintext, gray open lock = OMEMO is not available for this contact.  U+FE0E is added to the emoji so
