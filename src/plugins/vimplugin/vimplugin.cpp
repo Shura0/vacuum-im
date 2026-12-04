@@ -16,6 +16,7 @@
 #include <QTextDocumentFragment>
 #include <QTextFrame>
 #include <QTimer>
+#include <QUrl>
 
 #include <definitions/menuicons.h>
 #include <definitions/messagemarks.h>
@@ -167,7 +168,8 @@ static const struct { int action; const char *normal; const char *visual; } kDef
 	{ ActionSwapSelectionEnds, "",         "o"      },
 	{ ActionEnterVisualLine,   "V",        "V"      },
 	{ ActionCopyNick,          "yn",       ""       },
-	{ ActionCopyJid,           "yj",       ""       }
+	{ ActionCopyJid,           "yj",       ""       },
+	{ ActionOpenLink,          "gx",       ""       }
 };
 
 // a linewise VISUAL selection always covers whole displayed lines: the fixed
@@ -283,6 +285,7 @@ QString VimPlugin::actionTitle(VimActionId AAction)
 	case ActionEnterVisualLine:   return tr("Enter linewise visual mode");
 	case ActionCopyNick:          return tr("Copy interlocutor nick");
 	case ActionCopyJid:           return tr("Copy interlocutor JID/address");
+	case ActionOpenLink:          return tr("Open link under the cursor");
 	default:                      return QString();
 	}
 }
@@ -378,7 +381,7 @@ static QList<VimActionId> vimModeActions(VimMode AMode)
 		<< ActionEditLastMessage << ActionEnterCommand << ActionNextSearchMatch << ActionPrevSearchMatch
 		<< ActionPasteClipboard << ActionPasteQuotation << ActionOpenNotification
 		<< ActionReselectVisual << ActionEnterVisualLine
-		<< ActionCopyNick << ActionCopyJid;
+		<< ActionCopyNick << ActionCopyJid << ActionOpenLink;
 	static const QList<VimActionId> visualActions = QList<VimActionId>()
 		<< ActionScrollUp << ActionScrollDown << ActionMoveLeft << ActionMoveRight
 		<< ActionScrollMessageUp << ActionScrollMessageDown
@@ -392,7 +395,7 @@ static QList<VimActionId> vimModeActions(VimMode AMode)
 		<< ActionScrollMessageUp << ActionScrollMessageDown
 		<< ActionGotoFirstLine << ActionGotoLastLine
 		<< ActionCopyMessage << ActionCopyBlock << ActionEnterVisual << ActionEnterVisualLine
-		<< ActionCopyNick << ActionCopyJid;
+		<< ActionCopyNick << ActionCopyJid << ActionOpenLink;
 
 	switch (AMode)
 	{
@@ -2033,6 +2036,51 @@ bool VimPlugin::executeAction(VimMode AMode, VimActionId AAction, int ACount)
 	case ActionCopyJid:
 		doCopyAuthor(window, true);
 		return true;
+	case ActionOpenLink:
+		{
+			if (viewer==NULL)
+				return true;
+			// resolve the anchor under the block cursor the same way a mouse click
+			// does: by the caret rectangle centre in viewport coordinates, with the
+			// character format as a fallback for a zero-width caret on the first
+			// link character
+			const QTextCursor cursor = viewer->textCursor();
+			QString href = viewer->anchorAt(viewer->cursorRect(cursor).center());
+			if (href.isEmpty())
+				href = cursor.charFormat().anchorHref();
+			// the anchor href is already a URL (https:, xmpp:, aesgcm:, ...); only a
+			// scheme-less value (a bare domain, a file path) needs user-input parsing
+			if (href.isEmpty())
+			{
+				QApplication::beep();	// no link under the cursor
+				return true;
+			}
+			QUrl url(href.trimmed());
+			if (!url.isValid() || url.scheme().isEmpty())
+				url = QUrl::fromUserInput(href.trimmed());
+			if (!url.isValid())
+			{
+				QApplication::beep();
+				return true;
+			}
+			IMessageViewWidget *viewWidget = window->viewWidget();
+			if (viewWidget==NULL)
+				return true;
+			// dispatch through the registered url handlers in order, exactly like a
+			// click: xmpp/file/aesgcm links reach their owners first, the default
+			// handler at the end opens plain http(s) links externally
+			bool opened = false;
+			const QMultiMap<int, IMessageViewUrlHandler *> handlers = FMessageWidgets->viewUrlHandlers();
+			for (QMultiMap<int, IMessageViewUrlHandler *>::const_iterator it=handlers.constBegin(); it!=handlers.constEnd(); ++it)
+				if (it.value()->messageViewUrlOpen(it.key(), viewWidget, url))
+				{
+					opened = true;
+					break;
+				}
+			if (!opened)
+				QApplication::beep();
+		}
+		return true;
 	case ActionEnterVisual:
 		if (AMode==VisualMode)
 		{
@@ -3487,7 +3535,7 @@ QString VimPlugin::buildHelpHtml() const
 	// NORMAL
 	html += QString("<h2><a name=\"normal\"></a>%1</h2>").arg(tr("NORMAL keys"));
 	appendActions(NormalMode, vimModeActions(NormalMode));
-	html += QString("<p>%1</p>").arg(tr("<b>CARET</b> keeps the motions, the copy commands, v/V and the counts; "
+	html += QString("<p>%1</p>").arg(tr("<b>CARET</b> keeps the motions, the copy commands, <b>gx</b>, v/V and the counts; "
 		"the paste, notification and roster keys are NORMAL only."));
 
 	// VISUAL
