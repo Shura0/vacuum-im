@@ -42,7 +42,21 @@ jobs:
             -DPLUGIN_adiummessagestyle=OFF
 
       - name: Build
-        run: cmake --build build --parallel 4
+        run: |
+          # A single transient tool crash on the runner (moc/g++ "Bus error",
+          # SIGBUS, exit 135) aborts the whole parallel build.  Ninja resumes
+          # where it stopped, so retry a few times before failing; a real build
+          # error still fails after the last attempt.
+          status=1
+          for attempt in 1 2 3; do
+            if cmake --build build --parallel 4; then
+              status=0
+              break
+            fi
+            echo "::notice::build attempt ${attempt} failed; retrying"
+            sleep 5
+          done
+          exit $status
 
       - name: Install
         run: cmake --install build --prefix "$PWD/install"
@@ -73,7 +87,19 @@ jobs:
             -DPLUGIN_adiummessagestyle=OFF
 
       - name: Build
-        run: cmake --build build --parallel 4
+        run: |
+          # See the qt6 job: retry to survive a transient moc/g++ SIGBUS (exit
+          # 135) on the runner; a real build error still fails on the last try.
+          status=1
+          for attempt in 1 2 3; do
+            if cmake --build build --parallel 4; then
+              status=0
+              break
+            fi
+            echo "::notice::build attempt ${attempt} failed; retrying"
+            sleep 5
+          done
+          exit $status
 
       - name: Build DEB package
         run: cd build && cpack -G DEB
