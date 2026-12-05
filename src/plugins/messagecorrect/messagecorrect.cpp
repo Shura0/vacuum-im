@@ -68,6 +68,44 @@ static QString firstTextLine(const QString &AText)
 	return AText.section('\n',0,0).trimmed();
 }
 
+// The frame which the style uses as the container of one content block. The
+// mark plugins contribute their anchors after the end token of the content
+// (the reaction chips are a nested table, the image viewer adds its gallery
+// into the same cell), so the frame of the content is larger than the block
+// which keeps the token.
+static const QTextFrame *contentFrame(QTextDocument *ADocument, int APosition)
+{
+	const QTextFrame *frame = ADocument->frameAt(APosition);
+	while (frame!=NULL && frame->parentFrame()!=NULL && frame->parentFrame()!=ADocument->rootFrame())
+		frame = frame->parentFrame();
+	if (frame == NULL || frame == ADocument->rootFrame())
+		return NULL;
+	return frame;
+}
+
+// The position right after the whole content block holding the given position.
+// A frame-less style gives the end of the block of the position.
+static int contentRegionEnd(QTextDocument *ADocument, int APosition)
+{
+	const QTextFrame *frame = contentFrame(ADocument,APosition);
+	if (frame != NULL)
+		return frame->lastPosition()+1;
+
+	const QTextBlock block = ADocument->findBlock(APosition);
+	return block.isValid() ? block.position()+block.length() : APosition;
+}
+
+// The position of the first character of the content block holding it.
+static int contentRegionStart(QTextDocument *ADocument, int APosition)
+{
+	const QTextFrame *frame = contentFrame(ADocument,APosition);
+	if (frame != NULL)
+		return frame->firstPosition();
+
+	const QTextBlock block = ADocument->findBlock(APosition);
+	return block.isValid() ? block.position() : APosition;
+}
+
 // Searches the visible text of a message body within one displayed content
 // block. The occurrence placed in the same paragraph as the block end token
 // is preferred, so the body text is never confused with the text of the
@@ -789,12 +827,11 @@ bool MessageCorrect::patchCorrectedMessage(QTextBrowser *ABrowser, ContentTrace 
 		return false;
 	}
 
-	// A content block of the style starts after the whole block of the
-	// previous content: every plugin appends its trailing marks (the
-	// receipt and the chat marker tokens) to the end of the body block, so
-	// they must not be cut off together with the appended block.
-	QTextBlock appendPrevBlock = document->findBlock(prevToken.selectionEnd());
-	const int appendContentStart = appendPrevBlock.isValid() ? appendPrevBlock.position()+appendPrevBlock.length() : prevToken.selectionEnd();
+	// The appended block is bounded by its own content frame: the previous
+	// content carries the trailing marks of the other plugins (the receipt and
+	// the chat marker tokens, the reaction chips table, the image gallery)
+	// after its end token, and a range starting in the middle of the previous
+	// frame makes Qt drop that whole frame together with the message above.
 	QTextBlock oldBodyBlock = document->findBlock(targetEndToken.selectionStart());
 	const int oldBlockEnd = oldBodyBlock.isValid() ? oldBodyBlock.position()+oldBodyBlock.length()-1 : targetEndToken.selectionStart();
 	QTextBlock newBodyBlock = document->findBlock(newToken.selectionStart());
@@ -807,10 +844,12 @@ bool MessageCorrect::patchCorrectedMessage(QTextBrowser *ABrowser, ContentTrace 
 	// The patch is executed with a delay: while it was scheduled, more
 	// content could be appended below the correction block (an incoming
 	// message, a sent message echo, the next correction of the same
-	// thread). That content must survive the patch, so the appended
-	// block is bounded by the end of its own block instead of by the
-	// end of the document.
-	const int appendContentEnd = qMin(newBodyBlock.isValid() ? newBodyBlock.position()+newBodyBlock.length() : document->characterCount(), document->characterCount());
+	// thread). That content must survive the patch, so the appended block
+	// is bounded by its own content frame instead of by the document end.
+	const int appendContentStart = qMax(contentRegionEnd(document,prevToken.selectionEnd()),
+	                                    contentRegionStart(document,newToken.selectionStart()));
+	const int appendContentEnd = qMax(contentRegionEnd(document,newToken.selectionStart()),
+	                                   newBodyBlock.isValid() ? newBodyBlock.position()+newBodyBlock.length() : document->characterCount());
 
 	// Try to replace only the body of the displayed message, so the header
 	// with the sender and time of the first version stays in the place.
@@ -824,15 +863,19 @@ bool MessageCorrect::patchCorrectedMessage(QTextBrowser *ABrowser, ContentTrace 
 	if (targetIndex > 0)
 	{
 		const QTextCursor prevContentToken = document->find(ATrace->slotList.at(targetIndex-1).endToken);
-		const QTextBlock prevContentBlock = prevContentToken.isNull() ? QTextBlock() : document->findBlock(prevContentToken.selectionEnd());
-		const QTextFrame *prevContentFrame = prevContentToken.isNull() ? NULL : document->frameAt(prevContentToken.selectionEnd());
-		if (prevContentFrame!=NULL && prevContentFrame!=document->rootFrame())
-			targetBlockStart = prevContentFrame->lastPosition()+1;
-		else if (prevContentBlock.isValid())
-			targetBlockStart = prevContentBlock.position()+prevContentBlock.length();
-		else
-			targetBlockStart = prevContentToken.selectionEnd();
+		targetBlockStart = prevContentToken.isNull() ? 0 : contentRegionEnd(document,prevContentToken.selectionEnd());
 	}
+
+	// The slots are listed in the document order; a stale reference would
+	// produce an inverted range and the cut would remove the content below
+	// the target instead of the target itself.
+	if (appendContentStart >= appendContentEnd || targetBlockStart >= oldBlockEnd)
+	{
+		LOG_INFO(QString("[MessageCorrect] patch fallback: content bounds are inconsistent, id=%1, appended=%2-%3, target=%4-%5")
+		         .arg(AMessageId).arg(appendContentStart).arg(appendContentEnd).arg(targetBlockStart).arg(oldBlockEnd));
+		return false;
+	}
+
 	const int newAnchorBlock = document->findBlock(newToken.selectionStart()).blockNumber();
 	const int oldAnchorBlock = oldBodyBlock.blockNumber();
 	QTextCursor newBodyStart = findBodyStart(document,FMessageBodies.value(AMessageId).trimmed(),appendContentStart,newToken.selectionStart(),newAnchorBlock);
@@ -948,7 +991,10 @@ bool MessageCorrect::patchCorrectedMessage(QTextBrowser *ABrowser, ContentTrace 
 
 	QTextCursor moveCursor(document);
 	moveCursor.setPosition(appendContentStart);
-	moveCursor.setPosition(newBundleEnd,QTextCursor::KeepAnchor);
+	// The whole appended content region is moved: the mark plugins can leave
+	// their nested tables after the end token of the block, and they belong to
+	// the moved message.
+	moveCursor.setPosition(qMax(newBundleEnd,appendContentEnd),QTextCursor::KeepAnchor);
 	if (moveCursor.hasSelection())
 	{
 		const QTextDocumentFragment fragment = moveCursor.selection();
