@@ -117,6 +117,12 @@ static QByteArray cachedOmemoTimeMessage(OmemoAccount *AAccount, const QString &
 // archive list or nested inside a MAM result document.  Editing that tree
 // through QDomElement handles is unreliable (the caller may keep reading the
 // fallback body).  Rebuilding through the public Message API is safe.
+//
+// Only the encrypted payload is dropped with the rebuild: the elements which
+// the peer sends in the clear around it (the XEP-0308 <replace/>, the XEP-0359
+// stanza and origin ids, the message hints and markers) are not part of the
+// encryption and have to survive, because the plugins read them from the
+// stanza of the displayed message.
 static void rebuildOmemoMessage(Message &AMessage, const QString &ABody)
 {
 	const Message::MessageType type = AMessage.type();
@@ -128,6 +134,21 @@ static void rebuildOmemoMessage(Message &AMessage, const QString &ABody)
 	const QDateTime dateTime = AMessage.dateTime();
 	const QVariant directionData = AMessage.data(MDR_MESSAGE_DIRECTION);
 	const QVariant messageIdData = AMessage.data(MDR_MESSAGE_ID);
+
+	// The elements are copied out of the original tree before the message is
+	// replaced: they are cloned, so the shared archive document is not touched.
+	QList<QDomNode> clearTextList;
+	QDomElement element = AMessage.stanza().element();
+	for (QDomElement child = element.firstChildElement(); !child.isNull(); child = child.nextSiblingElement())
+	{
+		const QString name = child.localName().isEmpty() ? child.tagName() : child.localName();
+		if (name==QLatin1String("encrypted") && child.namespaceURI()==QString::fromLatin1(OMEMO_NS))
+			continue;
+		// The body and the thread are restored through the Message API below.
+		if (name==QLatin1String("body") || name==QLatin1String("thread"))
+			continue;
+		clearTextList.append(child.cloneNode(true));
+	}
 
 	Message rebuilt;
 	rebuilt.setType(type);
@@ -143,6 +164,9 @@ static void rebuildOmemoMessage(Message &AMessage, const QString &ABody)
 		rebuilt.setData(MDR_MESSAGE_DIRECTION,directionData);
 	if (!messageIdData.isNull())
 		rebuilt.setData(MDR_MESSAGE_ID,messageIdData);
+
+	for (QList<QDomNode>::const_iterator it=clearTextList.constBegin(); it!=clearTextList.constEnd(); ++it)
+		rebuilt.stanza().element().appendChild(*it);
 
 	AMessage = rebuilt;
 }
