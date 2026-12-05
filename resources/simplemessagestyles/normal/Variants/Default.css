@@ -76,6 +76,12 @@
 	color : #c58a00;
 	font-size : 90%;
 }
+/* OMEMO: message decrypted from a device the user blocked */
+.vacuum-marks-omemo-blocked
+{
+	color : #c62828;
+	font-size : 90%;
+}
 
 
 /* XEP-0444 message reactions, shown on their own line under the body */

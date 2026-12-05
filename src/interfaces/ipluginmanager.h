@@ -21,6 +21,11 @@ struct IPluginInfo
 	QList<QUuid> implements;
 	QList<QUuid> dependences;
 	QList<QUuid> conflicts;
+	// Set to false by a plugin which should be shipped but start disabled in a
+	// profile that has no plugin settings yet. The plugin is still recorded in
+	// plugins.xml (with enabled="false"), so it can be turned on in the plugin
+	// setup dialog.
+	bool enabledByDefault = true;
 };
 
 class IPlugin

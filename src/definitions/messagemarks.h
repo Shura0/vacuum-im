@@ -26,6 +26,7 @@
 #define MSMC_MARK_OMEMO_UNENCRYPTED         "vacuum-marks-omemo-unencrypted"
 #define MSMC_MARK_OMEMO_FAILED              "vacuum-marks-omemo-failed"
 #define MSMC_MARK_OMEMO_UNTRUSTED           "vacuum-marks-omemo-untrusted"
+#define MSMC_MARK_OMEMO_BLOCKED             "vacuum-marks-omemo-blocked"
 
 // The reactions line under the message body (XEP-0444). It is laid out as a
 // table of one-cell chips: a table cell is the only element Qt draws a border
