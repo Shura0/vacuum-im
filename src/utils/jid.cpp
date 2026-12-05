@@ -1,5 +1,7 @@
 #include "jid.h"
 
+#include <QReadWriteLock>
+
 #ifdef USE_SYSTEM_IDN
 #	include <stringprep.h>
 #else
@@ -22,6 +24,20 @@ inline void registerJidStreamOperators()
 		JidStreamOperatorsRegistered = true;
 		qRegisterMetaType<Jid>("Jid");
 	}
+}
+
+// The Jid cache is a process wide table: the file message archive database
+// synchronizer parses the jids of the archived streams in its own thread while
+// the main thread parses the jids of the incoming stanzas.  An unsynchronized
+// insert rehashes the buckets under a concurrent reader, and the reader then
+// copies a Jid whose data pointer is already freed.
+//
+// The lock is intentionally never destroyed: the statics of the library are
+// torn down before the last worker thread stops at the application exit.
+static QReadWriteLock &jidCacheLock()
+{
+	static QReadWriteLock *lock = new QReadWriteLock();
+	return *lock;
 }
 
 QString stringPrepare(const Stringprep_profile *AProfile, const QString &AString)
@@ -397,7 +413,13 @@ QString Jid::resourcePrepare(const QString &AResource)
 
 Jid &Jid::parseFromString(const QString &AJidStr)
 {
-	if (!FJidCache.contains(AJidStr))
+	bool isCached;
+	{
+		QReadLocker locker(&jidCacheLock());
+		isCached = FJidCache.contains(AJidStr);
+	}
+
+	if (!isCached)
 	{
 		if (!d)
 			d = new JidData;
@@ -544,10 +566,18 @@ Jid &Jid::parseFromString(const QString &AJidStr)
 			dd->FResource = dd->FPrepResource = QString();
 			dd->FNodeValid = dd->FDomainValid = dd->FResourceValid = false;
 		}
-		FJidCache.insert(AJidStr,*this);
+		// The jid may have been parsed by another thread while the lock was
+		// released: the cached copy wins, so the table keeps one entry per
+		// string whatever thread asked for it first.
+		QWriteLocker locker(&jidCacheLock());
+		if (FJidCache.contains(AJidStr))
+			*this = FJidCache.value(AJidStr);
+		else
+			FJidCache.insert(AJidStr,*this);
 	}
 	else
 	{
+		QReadLocker locker(&jidCacheLock());
 		*this = FJidCache.value(AJidStr);
 	}
 	return *this;
