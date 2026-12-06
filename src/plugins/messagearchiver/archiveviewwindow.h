@@ -5,6 +5,7 @@
 #include <QObject>
 #include <QTimer>
 #include <QMainWindow>
+#include <QUrl>
 #include <QStandardItemModel>
 #include <QSortFilterProxyModel>
 #include <interfaces/ipluginmanager.h>
@@ -145,6 +146,7 @@ protected slots:
 	void onArchiveHeadersLoaded(const QString &AId, const QList<IArchiveHeader> &AHeaders);
 	void onArchiveCollectionLoaded(const QString &AId, const IArchiveCollection &ACollection);
 	void onArchiveCollectionsRemoved(const QString &AId, const IArchiveRequest &ARequest);
+	void onMessageLinkClicked(const QUrl &AUrl);
 protected slots:
 	void onRosterActiveChanged(IRoster *ARoster, bool AActive);
 	void onRosterStreamJidChanged(IRoster *ARoster, const Jid &ABefore);
@@ -161,6 +163,7 @@ private:
 	Jid FCurrentStreamJid;
 	IFileMessageArchive *FFileMessageArchive;
 	IMessageStyleManager *FMessageStyleManager;
+	IMessageWidgets *FMessageWidgets;
 private:
 	QLabel *FExportLabel;
 	QLabel *FHeaderActionLabel;

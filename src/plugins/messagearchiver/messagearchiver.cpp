@@ -1174,7 +1174,8 @@ QString MessageArchiver::loadHeaders(const Jid &AStreamJid, const IArchiveReques
 	QString localId = QUuid::createUuid().toString();
 	foreach(IArchiveEngine *engine, engineOrderByCapability(AStreamJid,IArchiveEngine::ArchiveManagement))
 	{
-		if (ARequest.text.isEmpty() || engine->isCapable(AStreamJid,IArchiveEngine::FullTextSearch))
+		if ((ARequest.engineId.isNull() || ARequest.engineId == engine->engineId()) &&
+			(ARequest.text.isEmpty() || engine->isCapable(AStreamJid,IArchiveEngine::FullTextSearch)))
 		{
 			QString id = engine->loadHeaders(AStreamJid,ARequest);
 			if (!id.isEmpty())
@@ -1240,6 +1241,8 @@ QString MessageArchiver::removeCollections(const Jid &AStreamJid, const IArchive
 	QString localId = QUuid::createUuid().toString();
 	foreach(IArchiveEngine *engine, engineOrderByCapability(AStreamJid,IArchiveEngine::ArchiveManagement))
 	{
+		if (!ARequest.engineId.isNull() && ARequest.engineId != engine->engineId())
+			continue;
 		QString id = engine->removeCollections(AStreamJid,ARequest);
 		if (!id.isEmpty())
 		{
@@ -1900,13 +1903,14 @@ void MessageArchiver::processMessagesRequest(const QString &ALocalId, MessagesRe
 {
 	if (!ARequest.lastError.isNull())
 	{
-		Logger::finishTiming(STMP_HISTORY_MESSAGES_LOAD,ALocalId);
-		LOG_WARNING(QString("Failed to load messages, id=%1: %2").arg(ALocalId,ARequest.lastError.condition()));
-
-		emit requestFailed(ALocalId,ARequest.lastError);
-		FMesssagesRequests.remove(ALocalId);
+		// The archive database is synchronized in the background on startup,
+		// so a header can briefly point to a collection file that no longer
+		// exists. Skipping that one collection keeps the rest of the history
+		// available instead of leaving the whole chat empty.
+		LOG_WARNING(QString("Skipping unavailable history collection, id=%1: %2").arg(ALocalId,ARequest.lastError.condition()));
+		ARequest.lastError = XmppError();
 	}
-	else if (ARequest.headers.isEmpty() || (quint32)ARequest.body.messages.count()>ARequest.request.maxItems)
+	if (ARequest.headers.isEmpty() || (quint32)ARequest.body.messages.count()>ARequest.request.maxItems)
 	{
 		if (ARequest.request.order == Qt::AscendingOrder)
 			std::sort(ARequest.body.messages.begin(),ARequest.body.messages.end(),qLess<Message>());
@@ -2012,17 +2016,21 @@ void MessageArchiver::saveCollectionMessages(const Jid &AStreamJid, const IArchi
 	// Skip such messages, because every history load would otherwise add one
 	// more copy of the recent messages into the collection files. A background
 	// synchronization passes its per-contact cache, so the collection files
-	// are scanned once per contact instead of once per collection.
+	// are scanned once per contact instead of once per collection. The scan
+	// key is the bare JID: server archive headers may carry a resource, while
+	// the storage keeps all of the contact's collections, including the
+	// per-resource ones, under the bare JID directory.
+	const Jid withKey = ACollection.header.with.bare();
 	QSet<QString> savedIds;
 	IArchiveEngine *engine = findEngineByCapability(AStreamJid,IArchiveEngine::DirectArchiving);
 	IFileMessageArchive *fileArchive = engine!=NULL ? qobject_cast<IFileMessageArchive *>(engine->instance()) : NULL;
 	if (fileArchive)
 	{
 		QSet<QString> fileIds;
-		if (AKnownIds!=NULL && AKnownIds->contains(ACollection.header.with))
-			fileIds = AKnownIds->value(ACollection.header.with);
+		if (AKnownIds!=NULL && AKnownIds->contains(withKey))
+			fileIds = AKnownIds->value(withKey);
 		else
-			fileIds = fileArchive->loadFileMessageIds(AStreamJid,ACollection.header.with);
+			fileIds = fileArchive->loadFileMessageIds(AStreamJid,withKey);
 		if (!fileIds.isEmpty())
 		{
 			foreach(const Message &message, ACollection.body.messages)
@@ -2085,7 +2093,7 @@ void MessageArchiver::saveCollectionMessages(const Jid &AStreamJid, const IArchi
 
 	if (AKnownIds != NULL)
 	{
-		QSet<QString> &knownIds = (*AKnownIds)[ACollection.header.with];
+		QSet<QString> &knownIds = (*AKnownIds)[withKey];
 		knownIds.unite(savedIds);
 	}
 

@@ -7,10 +7,13 @@
 #include <QPrinter>
 #include <QMessageBox>
 #include <QFileDialog>
+#include <QDesktopServices>
 #include <QPrintDialog>
 #include <QItemSelectionModel>
 #include <QNetworkAccessManager>
 #include <definitions/menuicons.h>
+#include <definitions/messagestylehandlerorders.h>
+#include <definitions/messageviewurlhandlerorders.h>
 #include <definitions/resources.h>
 #include <definitions/optionvalues.h>
 #include <definitions/messagedataroles.h>
@@ -129,6 +132,7 @@ ArchiveViewWindow::ArchiveViewWindow(IMessageArchiver *AArchiver, const QMultiMa
 	FEndToEndEncryption = PluginHelper::pluginInstance<IEndToEndEncryption>();
 	FFileMessageArchive = PluginHelper::pluginInstance<IFileMessageArchive>();
 	FMessageStyleManager = PluginHelper::pluginInstance<IMessageStyleManager>();
+	FMessageWidgets = PluginHelper::pluginInstance<IMessageWidgets>();
 
 	FHeaderActionLabel = new QLabel(ui.trvHeaders);
 	QPalette pal = FHeaderActionLabel->palette();
@@ -178,6 +182,12 @@ ArchiveViewWindow::ArchiveViewWindow(IMessageArchiver *AArchiver, const QMultiMa
 	ui.tbrMessages->setPalette(palette);
 
 	ui.tbrMessages->setNetworkAccessManager(FUrlProcessor!=NULL ? FUrlProcessor->networkAccessManager() : new QNetworkAccessManager(ui.tbrMessages));
+	// Keep the shown collection in place when a link is clicked: with
+	// openLinks enabled the browser would call setSource(url) after emitting
+	// anchorClicked and replace the whole history document.
+	ui.tbrMessages->setOpenExternalLinks(false);
+	ui.tbrMessages->setOpenLinks(false);
+	connect(ui.tbrMessages,SIGNAL(anchorClicked(const QUrl &)),SLOT(onMessageLinkClicked(const QUrl &)));
 
 	ui.trvHeaders->setModel(FProxyModel);
 	ui.trvHeaders->setBottomWidget(FHeaderActionLabel);
@@ -262,12 +272,16 @@ void ArchiveViewWindow::setAddresses(const QMultiMap<Jid,Jid> &AAddresses)
 		setWindowTitle(tr("Conversation History") + (!namesList.isEmpty() ? " - " + namesList.join(", ") : QString()));
 
 		FArchiveSearchEnabled = false;
-		foreach(const Jid &streamJid, FAddresses.uniqueKeys())
+		IArchiveEngine *localEngine = FArchiver->findArchiveEngine(QUuid(FILEMESSAGEARCHIVE_UUID));
+		if (localEngine!=NULL && FArchiver->isArchiveEngineEnabled(localEngine->engineId()))
 		{
-			if ((FArchiver->totalCapabilities(streamJid) & IArchiveEngine::FullTextSearch) > 0)
+			foreach(const Jid &streamJid, FAddresses.uniqueKeys())
 			{
-				FArchiveSearchEnabled = true;
-				break;
+				if (localEngine->isCapable(streamJid,IArchiveEngine::FullTextSearch))
+				{
+					FArchiveSearchEnabled = true;
+					break;
+				}
 			}
 		}
 
@@ -1115,10 +1129,29 @@ QString ArchiveViewWindow::showMessage(const Message &AMessage, const IMessageSt
 		FViewOptions.lastTime = AOptions.time;
 		FViewOptions.lastSenderId = AOptions.senderId;
 
+		QString bodyHtml = TextManager::getDocumentBody(doc);
+		// The chat view runs the style handlers before inserting a message.
+		// Do the same here, otherwise the OMEMO handler never rewrites
+		// attachment links to the decrypted local files and the history
+		// shows links to the ciphertext on the upload server.
+		if (FMessageWidgets!=NULL)
+		{
+			QMultiMap<int,IMessageStyleHandler *> handlers = FMessageWidgets->styleHandlers();
+			for (QMultiMap<int,IMessageStyleHandler *>::const_iterator it=handlers.constBegin(); it!=handlers.constEnd(); ++it)
+			{
+				if (it.key()==MSHO_OMEMO)
+				{
+					QString modifiedHtml = bodyHtml;
+					it.value()->messageStyleContentInsert(it.key(),ui.tbrMessages,bodyHtml,modifiedHtml,AOptions);
+					bodyHtml = modifiedHtml;
+				}
+			}
+		}
+
 		html.replace("%sender%",AOptions.senderName);
 		html.replace("%senderColor%",AOptions.senderColor);
 		html.replace("%time%",AOptions.time.toString(AOptions.timeFormat));
-		html.replace("%message%",TextManager::getDocumentBody(doc));
+		html.replace("%message%",bodyHtml);
 	}
 
 	return html;
@@ -1290,6 +1323,7 @@ void ArchiveViewWindow::onRemoveCollectionsByAction()
 			for (int i=0; i<headerStream.count() && i<headerWith.count() && i<headerStart.count() && i<headerEnd.count(); i++)
 			{
 				IArchiveRequest request;
+				request.engineId = QUuid(FILEMESSAGEARCHIVE_UUID);
 				request.with = headerWith.at(i).toString();
 				request.start = headerStart.at(i).toDateTime();
 				request.end = headerEnd.at(i).toDateTime();
@@ -1502,6 +1536,9 @@ void ArchiveViewWindow::onHeadersRequestTimerTimeout()
 	if (FHeadersRequests.isEmpty())
 	{
 		IArchiveRequest request;
+		// The history view shows the local archive only, MAM sessions are
+		// merged into the chats by the message archiver instead.
+		request.engineId = QUuid(FILEMESSAGEARCHIVE_UUID);
 		if (FHistoryTime > 0)
 		{
 			request.end = QDate::currentDate().addMonths(HistoryTime[FHistoryTime-1]).startOfDay();
@@ -1661,6 +1698,22 @@ void ArchiveViewWindow::onArchiveCollectionsRemoved(const QString &AId, const IA
 			setRequestStatus(RequestFinished,tr("Conversation history removed successfully"));
 		removeRequestItems(streamJid,ARequest);
 	}
+}
+
+void ArchiveViewWindow::onMessageLinkClicked(const QUrl &AUrl)
+{
+	// Let the OMEMO handler open a decrypted local copy (or start the
+	// download) instead of handing the encrypted upload url to the browser.
+	if (FMessageWidgets!=NULL)
+	{
+		QMultiMap<int,IMessageViewUrlHandler *> handlers = FMessageWidgets->viewUrlHandlers();
+		for (QMultiMap<int,IMessageViewUrlHandler *>::const_iterator it=handlers.constBegin(); it!=handlers.constEnd(); ++it)
+		{
+			if (it.key()==MVUHO_OMEMO && it.value()->messageViewUrlOpen(it.key(),NULL,AUrl))
+				return;
+		}
+	}
+	QDesktopServices::openUrl(AUrl);
 }
 
 void ArchiveViewWindow::onRosterActiveChanged(IRoster *ARoster, bool AActive)

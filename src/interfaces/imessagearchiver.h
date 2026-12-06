@@ -3,6 +3,7 @@
 
 #include <QMainWindow>
 #include <QObject>
+#include <QUuid>
 #include <QStandardItemModel>
 #include <interfaces/ipluginmanager.h>
 #include <interfaces/idataforms.h>
@@ -169,6 +170,9 @@ struct IArchiveRequest
 	quint32 maxItems;
 	QString threadId;
 	Qt::SortOrder order;
+	// When set, the request is handled only by the archive engine with this id.
+	// Used by the history view to show the local archive without MAM results.
+	QUuid engineId;
 };
 
 class IArchiveHandler

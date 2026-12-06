@@ -1018,10 +1018,15 @@ IArchiveHeader FileMessageArchive::makeHeader(const Jid &AItemJid, const Message
 	IArchiveHeader header;
 	header.engineId = engineId();
 	header.with = AItemJid;
-	if (!AMessage.dateTime().isValid() || AMessage.dateTime().secsTo(QDateTime::currentDateTime())>5)
-		header.start = QDateTime::currentDateTime();
-	else
+	// Keep the message timestamp even for old messages: MAM and XEP-0136
+	// copies are replayed with the original delay, and using the replay time
+	// here would create a fresh collection file with the same messages on
+	// every sync. Only a timestamp too far in the future is distrusted.
+	const QDateTime now = QDateTime::currentDateTime();
+	if (AMessage.dateTime().isValid() && now.secsTo(AMessage.dateTime())<=5)
 		header.start = AMessage.dateTime();
+	else
+		header.start = now;
 	header.subject = AMessage.subject();
 	header.threadId = AMessage.threadId();
 	header.version = 0;
