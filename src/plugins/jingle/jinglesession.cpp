@@ -131,6 +131,11 @@ JingleSession::JingleSession(const Jid &AStreamJid, const Jid &ALocalJid, const 
 		connect(FMediaEngine, &MediaEngine::dtlsConnected, this, [this]() {
 			LOG_STRM_INFO(FStreamJid, QString("Jingle session '%1' DTLS established, media secure").arg(FSid));
 		});
+		connect(FMediaEngine, &MediaEngine::audioUnavailable, this, [this](const QString &AReason) {
+			LOG_STRM_WARNING(FStreamJid, QString("Jingle session '%1' audio unavailable: %2").arg(FSid, AReason));
+			if (!FSilent && FWindow != nullptr)
+				FWindow->setStatusText(tr("No audio device: %1").arg(AReason));
+		});
 		connect(FMediaEngine, &MediaEngine::videoFrameReceived, this, [this](const QImage &AFrame) {
 			if (!FSilent && FWindow != nullptr)
 				FWindow->setRemoteVideoFrame(AFrame);
@@ -522,8 +527,6 @@ void JingleSession::storeJmiPropose(const QDomElement &ADescriptionElem)
 
 bool JingleSession::processJmiMessage(const QString &AAction, const QDomElement &AJmiElem, const Jid &APeerJid)
 {
-	Q_UNUSED(AJmiElem);
-
 	//A call started from the chat toolbar may only know the bare JID; JMI
 	//answers reveal the peer's resource, which is needed for the terminate IQ
 	//and for the <finish> message.
@@ -564,7 +567,22 @@ bool JingleSession::processJmiMessage(const QString &AAction, const QDomElement 
 	else if (AAction == QStringLiteral("finish"))
 	{
 		FJmiFinishSent = true; //do not echo the finish back
-		finishLocally("success", QString());
+		//XEP-0353 puts the reason code in a child of <reason>, with an optional
+		//<text> beside it. Report what the peer actually sent instead of
+		//silently turning every JMI finish into a normal "call closed".
+		QString reason = QStringLiteral("success");
+		QString text;
+		const QDomElement reasonElem = AJmiElem.firstChildElement(QStringLiteral("reason"));
+		if (!reasonElem.isNull())
+		{
+			const QDomElement codeElem = reasonElem.firstChildElement();
+			if (!codeElem.isNull() && codeElem.tagName() != QStringLiteral("text"))
+				reason = codeElem.tagName();
+			const QDomElement textElem = reasonElem.firstChildElement(QStringLiteral("text"));
+			if (!textElem.isNull())
+				text = textElem.text();
+		}
+		finishLocally(reason, text);
 	}
 	return true;
 }

@@ -5,12 +5,15 @@
 #include <QVector>
 
 /*
- * Converts an interleaved 16-bit audio stream between the format of a device
- * and the format of the codec (48 kHz, interleaved 16-bit).
+ * Converts an interleaved 16-bit audio stream between the rate/channel layout
+ * of a device and the format of the codec (48 kHz, interleaved 16-bit).
  *
  * The device boundary is the only place where the two formats can differ: a
  * headset microphone is often mono, a Bluetooth link runs at 8 or 16 kHz, and
- * the sound server may only accept its own rate. The converter resamples with
+ * the sound server may only accept its own rate. A device sample format other
+ * than 16-bit is converted to/from s16 by MediaEngine just before the data
+ * reaches this converter (and just after it leaves on playback). The converter
+ * resamples with
  * linear interpolation and maps the channel count (mono is duplicated, stereo
  * is averaged down), so the Opus side always stays at 48 kHz.
  *

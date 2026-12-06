@@ -79,6 +79,8 @@ signals:
 	void videoFrameReceived(const QImage &AFrame);
 	void localVideoFrame(const QImage &AFrame);
 	void failed(const QString &AReason);
+	//The call stays up, but the local microphone/speaker could not be opened
+	void audioUnavailable(const QString &AReason);
 
 private slots:
 	void onIceDisconnected(const QString &AReason);
@@ -147,6 +149,7 @@ private:
 	QTimer *FMediaTimer;
 	QAudioFormat FSourceFormat;   //The format the capture device actually accepted
 	QAudioFormat FSinkFormat;     //The format the playback device actually accepted
+	QString FAudioError;          //Why the local audio path could not be opened
 	AudioConverter FCaptureConverter;  //Device format -> Opus (48 kHz, stereo)
 	AudioConverter FPlaybackConverter; //Opus (48 kHz, stereo) -> device format
 	EchoCanceller *FEchoCanceller;     //WebRTC AEC, null when unavailable
