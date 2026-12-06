@@ -586,14 +586,41 @@ bool Omemo::messageReadWrite(int AOrder, const Jid &AStreamJid, Message &AMessag
 		QString::fromLatin1(OMEMO_NS));
 	if (!encrypted.isNull())
 	{
+		// A payload-less envelope is an OMEMO key transport: a bare ratchet key
+		// (session confirmation) with no message text.  Other clients of this
+		// account (e.g. Snikket) send one for every incoming pre-key message,
+		// addressed to the peer device only, so the "sent" carbon of it usually
+		// has no key for this device.  There is nothing to display either way,
+		// so it must not become a failed outgoing chat message.
+		//
+		// Reachability note: the incoming OMEMO stanza handle (SHO_MI_OMEMO_DECRYPT,
+		// order 90) runs processInbound() before MessageProcessor dispatches this
+		// editor and it removes <encrypted> on success, so a normally-decrypted
+		// message no longer has an envelope here and this branch is skipped (the
+		// id-keyed FMessageStatus short-circuit below handles it).  This path is
+		// the residual guard for the cases where processInbound() returns false but
+		// leaves the envelope in place - chiefly the "account not ready" early
+		// return, which stamps StatusFailed and would otherwise show a failed key
+		// transport.  A key transport that actually decrypts is consumed inside
+		// processInbound() itself.
+		const bool keyTransport = encrypted.firstChildElement(QStringLiteral("payload")).isNull();
+
 		// Make the stanza tree exclusive to this Message before decrypt-in-place
 		AMessage.detach();
 		if (processInbound(AStreamJid,AMessage.stanza()))
-			cacheOmemoTimeKeys(accountForStream(AStreamJid),AMessage.fromJid().bare(),
-				AMessage.dateTime(),AMessage.body().toUtf8());
+		{
+			if (!keyTransport)
+				cacheOmemoTimeKeys(accountForStream(AStreamJid),AMessage.fromJid().bare(),
+					AMessage.dateTime(),AMessage.body().toUtf8());
+		}
 		else if (messageStatus(AMessage.id()) != StatusUntrusted
 			&& messageStatus(AMessage.id()) != StatusIdentityChanged)
 		{
+			if (keyTransport)
+			{
+				LOG_STRM_DEBUG(AStreamJid,QString("OMEMO key transport from %1 consumed").arg(AMessage.fromJid().bare()));
+				return true;
+			}
 			setMessageStatus(AMessage.id(),StatusFailed);
 			markStanzaStatus(AMessage.stanza(),StatusFailed);
 		}
@@ -694,8 +721,12 @@ bool Omemo::decryptMessage(const Jid &AStreamJid, Message &AMessage, int ADirect
 			const QString plain = sanitizeOmemoBody(account,QString::fromUtf8(cached),false);
 			if (!plain.isEmpty())
 			{
+				// Only an incoming message's header carries the peer device id;
+				// for an outgoing copy the sender device is our own.
+				const bool blocked = ADirection != IMessageProcessor::DirectionOut
+					&& isBlockedEnvelope(account,contact,encrypted);
 				rebuildOmemoMessage(AMessage,plain);
-				setMessageStatus(AMessage.id(),StatusEncrypted);
+				setMessageStatus(AMessage.id(), blocked ? StatusBlocked : StatusEncrypted);
 				return true;
 			}
 		}
@@ -727,8 +758,15 @@ bool Omemo::decryptMessage(const Jid &AStreamJid, Message &AMessage, int ADirect
 			const QString plain = sanitizeOmemoBody(account,QString::fromUtf8(cached),false);
 			if (!plain.isEmpty())
 			{
+				// No <encrypted> envelope here, so the block state can only come
+				// from the status marker that survived the archive round-trip.
+				// Read it before rebuildOmemoMessage() strips the child elements.
+				const QDomElement bodyMarker = AMessage.stanza().firstElement(QStringLiteral("omemo"),
+					QString::fromLatin1(OMEMO_NS_STATUS));
+				const bool blocked = bodyMarker.attribute(QStringLiteral("status"))
+					== QStringLiteral("blocked");
 				rebuildOmemoMessage(AMessage,plain);
-				setMessageStatus(AMessage.id(),StatusEncrypted);
+				setMessageStatus(AMessage.id(), blocked ? StatusBlocked : StatusEncrypted);
 				return true;
 			}
 		}
@@ -745,7 +783,7 @@ bool Omemo::decryptMessage(const Jid &AStreamJid, Message &AMessage, int ADirect
 				? StatusUnencryptedExpected : StatusNotEncrypted;
 		}
 		setMessageStatus(AMessage.id(),status);
-		return status == StatusEncrypted;
+		return status == StatusEncrypted || status == StatusBlocked;
 	}
 
 	if (!FMessageStatus.contains(AMessage.id()) && isChatMessage(AMessage))
@@ -883,6 +921,18 @@ bool Omemo::isUntrustedEnvelope(OmemoAccount *AAccount, const QString &ASenderJi
 	return AAccount->deviceTrust(sender,sid) != OmemoStore::TrustTrusted;
 }
 
+bool Omemo::isBlockedEnvelope(OmemoAccount *AAccount, const QString &ASenderJid,
+	const QDomElement &AEncrypted) const
+{
+	const QString sender = Jid(ASenderJid).bare();
+	if (AAccount == nullptr || sender.isEmpty() || sender==AAccount->bareJid())
+		return false;
+	bool ok = false;
+	const quint32 sid = AEncrypted.firstChildElement(QStringLiteral("header"))
+		.attribute(QStringLiteral("sid")).toUInt(&ok);
+	return ok && sid != 0 && AAccount->deviceTrust(sender,sid) == OmemoStore::TrustDistrusted;
+}
+
 bool Omemo::isIdentityChangedEnvelope(OmemoAccount *AAccount, const QString &ASenderJid,
 	const QDomElement &AEncrypted) const
 {
@@ -978,10 +1028,26 @@ bool Omemo::processInbound(const Jid &AStreamJid, Stanza &AStanza, QString *APla
 		if (APlainOut != nullptr)
 			*APlainOut = plainText;
 		replaceBody(AStanza,plainText);
-		setMessageStatus(messageId,StatusEncrypted);
-		markStanzaStatus(AStanza,StatusEncrypted);
+		// A strictly untrusted message is refused above and never reaches this
+		// point, so a blocked sender here can only be a non-strict chat: keep
+		// the plaintext readable, but warn with a red closed lock.
+		const int status = isBlockedEnvelope(account,sender,encrypted)
+			? StatusBlocked : StatusEncrypted;
+		setMessageStatus(messageId,status);
+		markStanzaStatus(AStanza,status);
 		LOG_STRM_DEBUG(AStreamJid,QString("OMEMO message decrypted, from=%1").arg(sender));
 		return true;
+	}
+
+	// A key transport has no payload by definition: another device just moved
+	// a ratchet key to the peer, usually without including this device.  That is
+	// not a decryption failure worth a chat message, so leave the body empty.
+	if (encrypted.firstChildElement(QStringLiteral("payload")).isNull())
+	{
+		if (APlainOut != nullptr)
+			APlainOut->clear();
+		LOG_STRM_DEBUG(AStreamJid,QString("OMEMO key transport from %1 not decrypted: %2").arg(sender,error));
+		return false;
 	}
 
 	// Do not overwrite the readable fallback body another client added: it
@@ -1659,6 +1725,7 @@ QString Omemo::statusName(int AStatus)
 	case StatusFailed: return QStringLiteral("failed");
 	case StatusUntrusted: return QStringLiteral("untrusted");
 	case StatusIdentityChanged: return QStringLiteral("identity-changed");
+	case StatusBlocked: return QStringLiteral("blocked");
 	default: return QStringLiteral("unknown");
 	}
 }
@@ -1679,6 +1746,8 @@ int Omemo::statusFromName(const QString &AName)
 		return StatusUntrusted;
 	if (AName == QStringLiteral("identity-changed"))
 		return StatusIdentityChanged;
+	if (AName == QStringLiteral("blocked"))
+		return StatusBlocked;
 	return StatusUnknown;
 }
 
@@ -2187,6 +2256,12 @@ QString Omemo::omemoMarkHtml(int AStatus) const
 		color = QStringLiteral("#c58a00");
 		title = tr("OMEMO message from an untrusted device");
 		glyph = QStringLiteral("&#128275;&#65038;"); // open lock
+		break;
+	case StatusBlocked:
+		cssClass = MSMC_MARK_OMEMO_BLOCKED;
+		color = QStringLiteral("#c62828");
+		title = tr("Message sent from untrusted OMEMO device");
+		glyph = QStringLiteral("&#128274;&#65038;"); // closed lock, red
 		break;
 	case StatusIdentityChanged:
 		cssClass = MSMC_MARK_OMEMO_FAILED;

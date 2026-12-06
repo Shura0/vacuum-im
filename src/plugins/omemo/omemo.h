@@ -116,7 +116,10 @@ private:
 		StatusPending,
 		StatusFailed,
 		StatusUntrusted,
-		StatusIdentityChanged
+		StatusIdentityChanged,
+		// Decrypted successfully, but the sender's device is one the user has
+		// explicitly blocked: readable, but flagged with a red closed lock.
+		StatusBlocked
 	};
 
 	struct StanzaHandles
@@ -159,6 +162,11 @@ private:
 	bool processInbound(const Jid &AStreamJid, Stanza &AStanza, QString *APlainOut = nullptr);
 	bool isUntrustedEnvelope(OmemoAccount *AAccount, const QString &ASenderJid,
 		const QDomElement &AEncrypted, quint32 *ASidOut = nullptr) const;
+	// The sender device is one the user explicitly blocked (TrustDistrusted).
+	// Checked independently of the strict-trust policy: such a message is still
+	// decrypted, but flagged with a red closed lock.
+	bool isBlockedEnvelope(OmemoAccount *AAccount, const QString &ASenderJid,
+		const QDomElement &AEncrypted) const;
 	bool isIdentityChangedEnvelope(OmemoAccount *AAccount, const QString &ASenderJid,
 		const QDomElement &AEncrypted) const;
 	bool processOutbound(const Jid &AStreamJid, Stanza &AStanza);

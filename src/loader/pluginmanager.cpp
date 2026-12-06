@@ -444,17 +444,39 @@ bool PluginManager::loadPlugins()
 						QUuid uid = plugin->pluginUuid();
 						if (!FPluginItems.contains(uid))
 						{
-							PluginItem pluginItem;
-							pluginItem.plugin = plugin;
-							pluginItem.loader = loader;
-							pluginItem.info = new IPluginInfo;
-							pluginItem.translator =  translator;
+							IPluginInfo *info = new IPluginInfo;
+							plugin->pluginInfo(info);
 
-							plugin->pluginInfo(pluginItem.info);
-							savePluginInfo(file, pluginItem.info).setAttribute("uuid", uid.toString());
+							// An entry means the user (or an older profile) already
+							// made a choice for this plugin; only a brand new profile
+							// follows the plugin's own default.
+							bool settingsEntryExists = !FPluginsSetup.documentElement().firstChildElement(file).isNull();
+							QDomElement pluginElem = savePluginInfo(file, info);
+							pluginElem.setAttribute("uuid", uid.toString());
 
-							FPluginItems.insert(uid,pluginItem);
-							LOG_DEBUG(QString("Loaded plugin from file=%1, version=%2, uuid=%3").arg(file,pluginItem.info->version,uid.toString()));
+							if (!settingsEntryExists && !info->enabledByDefault)
+							{
+								// Record the plugin so it appears in the setup dialog,
+								// but do not initialize it (or resolve its conflicts)
+								// until the user enables it.
+								pluginElem.setAttribute("enabled", "false");
+								if (translator)
+									qApp->removeTranslator(translator);
+								delete info;
+								delete loader;
+								LOG_INFO(QString("Plugin %1 is disabled by default").arg(file));
+							}
+							else
+							{
+								PluginItem pluginItem;
+								pluginItem.plugin = plugin;
+								pluginItem.loader = loader;
+								pluginItem.info = info;
+								pluginItem.translator = translator;
+
+								FPluginItems.insert(uid,pluginItem);
+								LOG_DEBUG(QString("Loaded plugin from file=%1, version=%2, uuid=%3").arg(file,pluginItem.info->version,uid.toString()));
+							}
 						}
 						else
 						{
