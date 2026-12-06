@@ -196,6 +196,10 @@ bool MediaEngine::initialize()
 	});
 	connect(FScreenShare, &ScreenShare::failed, this, [this](const QString &AError) {
 		LOG_WARNING(QString("MediaEngine: screen sharing failed: %1").arg(AError));
+		//The shared frames stop arriving on failure: keep the peer's picture
+		//moving with the placeholder instead of freezing on the last frame
+		if (FAudioActive && FRemoteVideoPayloadType >= 0 && FVideoTransmitter)
+			FVideoTransmitter->startPlaceholder();
 	});
 
 	FOpusLib = new QLibrary(this);
@@ -353,13 +357,19 @@ void MediaEngine::setAudioMuted(bool AMuted)
 void MediaEngine::setVideoEnabled(bool AEnabled)
 {
 	FVideoEnabled = AEnabled;
-	if (FVideoTransmitter)
+	if (!FVideoTransmitter)
+		return;
+	if (AEnabled && FAudioActive)
+		FVideoTransmitter->start();
+	else if (FAudioActive && FRemoteVideoPayloadType >= 0 && FVideoTransmitter->isActive())
 	{
-		if (AEnabled && FAudioActive)
-			FVideoTransmitter->start();
-		else
-			FVideoTransmitter->stop();
+		//The peer is still displaying our video track: if the stream just stops,
+		//its decoder freezes on the last camera picture. Keep sending a crossed
+		//camera placeholder until the call or the video track ends.
+		FVideoTransmitter->startPlaceholder();
 	}
+	else
+		FVideoTransmitter->stop();
 }
 
 bool MediaEngine::hasVideoCamera() const
@@ -380,11 +390,21 @@ void MediaEngine::setScreenSharing(bool AEnabled)
 	{
 		if (FVideoTransmitter)
 			FVideoTransmitter->stop();
-		FScreenShare->start();
+		//The desktop portal cannot open its picker while the camera capture
+		//source is still held, so tear it down first (above) and request the
+		//stream on the next event-loop turn once the device has been released.
+		QMetaObject::invokeMethod(FScreenShare, "start", Qt::QueuedConnection);
 	}
 	else
 	{
+		//When sharing ends the peer would freeze on the last screen picture, so
+		//hand the track back to the placeholder stream. Only if something was
+		//actually being shared: the call window clears sharing before toggling
+		//the camera back on.
+		const bool wasSharing = FScreenShare->isActive();
 		FScreenShare->stop();
+		if (wasSharing && FAudioActive && FRemoteVideoPayloadType >= 0 && FVideoTransmitter)
+			FVideoTransmitter->startPlaceholder();
 	}
 }
 

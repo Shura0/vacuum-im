@@ -192,6 +192,15 @@ void CallWindow::setCameraEnabled(bool AEnabled)
 	FCameraButton->setEnabled(AEnabled || FCameraButton->isChecked());
 }
 
+void CallWindow::setCameraButtonEnabled(bool AEnabled)
+{
+	//Grey the camera button in or out without touching its on/off state. Used
+	//to hand the control back after screen sharing stops: the live video stays
+	//off (the crossed-camera placeholder keeps streaming) but the user can
+	//switch the camera on again manually.
+	FCameraButton->setEnabled(AEnabled);
+}
+
 void CallWindow::setNoCameraVisible(bool AVisible)
 {
 	FNoCameraLabel->setVisible(AVisible);

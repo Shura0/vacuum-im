@@ -172,8 +172,27 @@ JingleSession::JingleSession(const Jid &AStreamJid, const Jid &ALocalJid, const 
 		}
 	});
 	connect(FWindow, &CallWindow::screenToggled, this, [this](bool AEnabled) {
-		if (AEnabled && FWindow)
-			FWindow->setCameraEnabled(false);
+		if (AEnabled)
+		{
+			//Starting sharing: turn the live camera off first (unchecking the
+			//button emits cameraToggled, which stops the transmitter) and grey
+			//the control out while we are sharing. MediaEngine::setScreenSharing
+			//then releases the capture device and defers the portal request to
+			//the next event-loop turn so the picker can open.
+			if (FWindow)
+			{
+				FWindow->setCameraEnabled(false);
+				FWindow->setCameraButtonEnabled(false);
+			}
+		}
+		else if (FWindow)
+		{
+			//Stopping sharing: do not auto-resume live video. Leave the camera
+			//off (MediaEngine::setScreenSharing keeps the placeholder flowing so
+			//the peer does not freeze on the last screen frame), but hand the
+			//button back enabled so the user can switch the camera on manually.
+			FWindow->setCameraButtonEnabled(true);
+		}
 		if (FMediaEngine)
 			FMediaEngine->setScreenSharing(AEnabled);
 	});

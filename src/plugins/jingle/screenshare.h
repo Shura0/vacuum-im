@@ -25,7 +25,7 @@ public:
 	virtual ~ScreenShare();
 
 	static bool isAvailable();
-	void start();
+	Q_INVOKABLE void start();
 	void stop();
 	bool isActive() const;
 

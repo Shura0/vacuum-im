@@ -2,9 +2,12 @@
 
 #include <QCamera>
 #include <QCameraDevice>
+#include <QColor>
 #include <QDateTime>
 #include <QMediaCaptureSession>
 #include <QMediaDevices>
+#include <QPainter>
+#include <QTimer>
 #include <QVideoFrame>
 #include <QVideoSink>
 
@@ -65,6 +68,12 @@ static const VideoQualityLevel kQualityLevels[] = {
 };
 static const int kQualityLevelCount = int(sizeof(kQualityLevels)/sizeof(kQualityLevels[0]));
 
+//Placeholder cadence while the camera is off: 5 fps with a keyframe every 5 s
+//keeps the peer's picture fresh (instead of frozen) at a few kbit/s
+static const int PlaceholderIntervalMs = 200;
+static const int PlaceholderKeyframeTicks = 25;
+static const int VpxEflagForceKf = 1 << 8;
+
 VideoTransmitter::VideoTransmitter(QObject *AParent) : QObject(AParent)
 {
 	FCamera = nullptr;
@@ -72,14 +81,22 @@ VideoTransmitter::VideoTransmitter(QObject *AParent) : QObject(AParent)
 	FSink = nullptr;
 	FLib = nullptr;
 	FReady = false;
+	FPlaceholderMode = false;
+	FForceKeyframe = false;
+	FPlaceholderTicks = 0;
 	FSize = QSize(VideoWidth, VideoHeight);
 	FPts = 0;
+	FLastEmitMs = 0;
 	FLastFrameMs = 0;
 	FEncodedFrames = 0;
 	FQualityMode = 0;
 	FLevel = 0;
-	FGoodReports = 0;
-	FBadReports = 0;
+	FGoodSince = 0;
+	FBadSince = 0;
+
+	FPlaceholderTimer = new QTimer(this);
+	FPlaceholderTimer->setInterval(PlaceholderIntervalMs);
+	connect(FPlaceholderTimer, &QTimer::timeout, this, &VideoTransmitter::onPlaceholderTick);
 }
 
 VideoTransmitter::~VideoTransmitter()
@@ -152,6 +169,7 @@ bool VideoTransmitter::initialize()
 
 void VideoTransmitter::start()
 {
+	stopPlaceholder();
 	if (FCamera != nullptr || !initialize())
 		return;
 
@@ -170,10 +188,19 @@ void VideoTransmitter::start()
 	FSession->setCamera(FCamera);
 	FSession->setVideoSink(FSink);
 	FCamera->start();
+	//The first camera picture after a placeholder or a quality change must not
+	//depend on inter-frames referencing the old content
+	FForceKeyframe = true;
 	LOG_INFO(QString("VideoTransmitter: camera '%1' started").arg(device.description()));
 }
 
 void VideoTransmitter::stop()
+{
+	stopPlaceholder();
+	stopCamera();
+}
+
+void VideoTransmitter::stopCamera()
 {
 	if (FSession)
 	{
@@ -193,6 +220,73 @@ void VideoTransmitter::stop()
 	}
 }
 
+void VideoTransmitter::startPlaceholder()
+{
+	if (FPlaceholderMode || !initialize())
+		return;
+	stopCamera();
+	FPlaceholderMode = true;
+	FPlaceholderTicks = 0;
+	FForceKeyframe = true;
+	FPlaceholderTimer->start();
+	LOG_INFO("VideoTransmitter: camera off, streaming the placeholder frame");
+}
+
+void VideoTransmitter::stopPlaceholder()
+{
+	FPlaceholderTimer->stop();
+	FPlaceholderMode = false;
+}
+
+bool VideoTransmitter::isStreamingPlaceholder() const
+{
+	return FPlaceholderMode;
+}
+
+void VideoTransmitter::onPlaceholderTick()
+{
+	if (!FPlaceholderMode)
+		return;
+	if (FPlaceholderTicks++ % PlaceholderKeyframeTicks == 0)
+		FForceKeyframe = true;
+	submitFrame(buildPlaceholder());
+}
+
+QImage VideoTransmitter::buildPlaceholder() const
+{
+	QImage image(FSize, QImage::Format_RGB32);
+	image.fill(Qt::black);
+
+	QPainter painter(&image);
+	painter.setRenderHint(QPainter::Antialiasing);
+	const qreal w = FSize.width();
+	const qreal h = FSize.height();
+	const qreal bw = w*0.38;
+	const qreal bh = h*0.26;
+	const QRectF body((w-bw)/2, (h-bh)/2, bw, bh);
+
+	//A simple camcorder pictogram: body, viewfinder bump, lens rings
+	painter.setPen(Qt::NoPen);
+	painter.setBrush(QColor(0x60, 0x68, 0x70));
+	painter.drawRoundedRect(body, bh*0.15, bh*0.15);
+	painter.drawRect(QRectF(body.left()+bw*0.10, body.top()-bh*0.20, bw*0.28, bh*0.22));
+	painter.setBrush(QColor(0x30, 0x34, 0x38));
+	painter.drawEllipse(body.center(), bh*0.32, bh*0.32);
+	painter.setBrush(QColor(0x78, 0x80, 0x88));
+	painter.drawEllipse(body.center(), bh*0.18, bh*0.18);
+
+	//The red cross meaning 'camera off', a bit wider than the pictogram
+	QPen strike(QColor(0xd8, 0x32, 0x32));
+	strike.setWidthF(bh*0.11);
+	strike.setCapStyle(Qt::RoundCap);
+	painter.setPen(strike);
+	painter.setBrush(Qt::NoBrush);
+	painter.drawLine(QPointF(body.left()-bw*0.10, body.bottom()+bh*0.16),
+	                 QPointF(body.right()+bw*0.10, body.top()-bh*0.30));
+	painter.end();
+	return image;
+}
+
 bool VideoTransmitter::isActive() const
 {
 	return FCamera != nullptr;
@@ -206,8 +300,8 @@ bool VideoTransmitter::hasCamera()
 void VideoTransmitter::setQualityMode(int AMode)
 {
 	FQualityMode = qBound(0, AMode, kQualityLevelCount);
-	FGoodReports = 0;
-	FBadReports = 0;
+	FGoodSince = 0;
+	FBadSince = 0;
 	const int level = FQualityMode == 0 ? 0 : FQualityMode - 1;
 	applyQuality(level, FQualityMode == 0 ? QStringLiteral("auto start") : QStringLiteral("manual"));
 }
@@ -217,29 +311,42 @@ void VideoTransmitter::adaptToNetwork(int ALossPercent, double ARttMs)
 	if (!FReady || FQualityMode != 0)
 		return;
 
-	const bool bad = ALossPercent > 8 || (ARttMs >= 0 && ARttMs > 250);
-	const bool good = ALossPercent < 2 && ARttMs >= 0 && ARttMs < 120;
+	//A report whose RTT could not be derived (the peer has not seen our sender
+	//report yet, or does not echo LSR/DLSR at all) is not bad news; on a local
+	//network it would block any upgrade forever. Low loss without an RTT sample
+	//still counts as good, since loss is the primary congestion signal.
+	const bool rttKnown = ARttMs >= 0;
+	const bool bad = ALossPercent > 8 || (rttKnown && ARttMs > 250);
+	const bool good = !bad && ALossPercent < 2 && (!rttKnown || ARttMs < 150);
+
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
 	if (bad)
 	{
-		++FBadReports;
-		FGoodReports = 0;
+		if (FBadSince == 0)
+			FBadSince = now;
+		FGoodSince = 0;
 	}
 	else if (good)
 	{
-		++FGoodReports;
-		FBadReports = 0;
+		if (FGoodSince == 0)
+			FGoodSince = now;
+		FBadSince = 0;
 	}
 	else
 	{
-		FGoodReports = 0;
-		FBadReports = 0;
+		//Neither good nor bad: keep both streaks parked, do not accumulate
+		FGoodSince = 0;
+		FBadSince = 0;
 	}
 
-	if (FBadReports >= 3 && FLevel > 0)
+	//Peer reports arrive at most every ~5 s, so the streak windows replace the
+	//old counter thresholds: upgrade after 12 s of sustained good conditions and
+	//step down after 6 s of sustained trouble (reactions to loss stay quick).
+	if (bad && FLevel > 0 && now - FBadSince >= 6000)
 	{
 		applyQuality(FLevel - 1, QStringLiteral("high loss/RTT"));
 	}
-	else if (FGoodReports >= 8 && FLevel < kQualityLevelCount - 1)
+	else if (good && FLevel < kQualityLevelCount - 1 && now - FGoodSince >= 12000)
 	{
 		applyQuality(FLevel + 1, QStringLiteral("good network"));
 	}
@@ -278,8 +385,8 @@ bool VideoTransmitter::applyQuality(int ALevel, const QString &AReason)
 	cfg[112/4] = quint32(level.bitrateKbps);
 	if (configSet(FCtx, FCfg) != 0)
 		LOG_WARNING("VideoTransmitter: failed to update the VP8 bitrate");
-	FGoodReports = 0;
-	FBadReports = 0;
+	FGoodSince = 0;
+	FBadSince = 0;
 	LOG_INFO(QString("VideoTransmitter: quality level=%1 %2x%3 bitrate=%4 kbps, reason=%5").
 		arg(FLevel).arg(level.width).arg(level.height).arg(level.bitrateKbps).arg(AReason));
 	return true;
@@ -287,6 +394,16 @@ bool VideoTransmitter::applyQuality(int ALevel, const QString &AReason)
 
 void VideoTransmitter::onVideoFrame(const QVideoFrame &AFrame)
 {
+	if (!FReady || !AFrame.isValid())
+		return;
+	//The throttle must run before toImage(): the capture thread delivers at up
+	//to 30 fps and converting + scaling a full frame is the expensive part, so
+	//doing it for every frame and dropping it afterwards backs up the GUI event
+	//loop by several seconds (which is what grows the outgoing delay and keeps
+	//the peer fed for a while after the camera is turned off). Peek the clock
+	//here without updating FLastFrameMs; submitFrame() does the real gating.
+	if (QDateTime::currentMSecsSinceEpoch() - FLastFrameMs < 1000 / VideoFps)
+		return;
 	submitFrame(AFrame.toImage());
 }
 
@@ -364,8 +481,23 @@ bool VideoTransmitter::encodeImage(const QImage &AImage)
 	if (!image)
 		return false;
 
-	const qint64 pts = FPts++;
-	const int result = encode(FCtx, image, pts, 90000 / VideoFps, 0, 1 /*VPX_DL_REALTIME*/);
+	//Advance the timeline by the real time since the last emitted frame, not by
+	//a fixed 15 fps step. If encoding cannot keep up, a constant increment would
+	//make the stream run slower than wall-clock time and the peer's delay would
+	//grow without bound; measuring the gap keeps sender and receiver in step.
+	const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+	qint64 deltaMs = (FLastEmitMs == 0) ? qint64(1000 / VideoFps) : nowMs - FLastEmitMs;
+	if (deltaMs < 1) //clamp a stall so no huge/zero jump
+		deltaMs = 1;
+	if (deltaMs > 1000)
+		deltaMs = 1000;
+	const qint64 duration90k = deltaMs * 90;
+	const qint64 pts = FPts;
+	FPts += duration90k;
+	FLastEmitMs = nowMs;
+
+	const unsigned int flags = FForceKeyframe ? unsigned(VpxEflagForceKf) : 0u;
+	const int result = encode(FCtx, image, pts, unsigned(duration90k), flags, 1 /*VPX_DL_REALTIME*/);
 	imgFree(image);
 	if (result != 0)
 	{
@@ -374,6 +506,7 @@ bool VideoTransmitter::encodeImage(const QImage &AImage)
 			LOG_WARNING(QString("VideoTransmitter: vpx_codec_encode failed, result=%1").arg(result));
 		return false;
 	}
+	FForceKeyframe = false;
 
 	const void *iter = nullptr;
 	const VpxCxPacket *packet = nullptr;
@@ -385,7 +518,7 @@ bool VideoTransmitter::encodeImage(const QImage &AImage)
 			if (FEncodedFrames == 1 || FEncodedFrames % 50 == 0)
 				LOG_DEBUG(QString("VideoTransmitter: encoded frames=%1 size=%2 bytes").arg(FEncodedFrames).arg(int(packet->sz)));
 			emit encodedFrame(QByteArray(reinterpret_cast<const char *>(packet->buf), int(packet->sz)),
-			                  90000 / VideoFps);
+			                  quint32(duration90k));
 			return true;
 		}
 	}
