@@ -238,9 +238,9 @@ QVariant RostersViewPlugin::rosterData(int AOrder, const IRosterIndex *AIndex, i
 			case Qt::DisplayRole:
 				return AIndex->data(RDR_NAME);
 			case Qt::ForegroundRole:
-				return FRostersView->palette().color(QPalette::Active, QPalette::BrightText);
+				return FRostersView->palette().color(QPalette::Active, QPalette::HighlightedText);
 			case Qt::BackgroundRole:
-				return FRostersView->palette().color(QPalette::Active, QPalette::Dark);
+				return FRostersView->palette().color(QPalette::Active, QPalette::Highlight);
 			case RDR_STATES_FORCE_ON:
 				return QStyle::State_Children;
 			case RDR_FORCE_VISIBLE:

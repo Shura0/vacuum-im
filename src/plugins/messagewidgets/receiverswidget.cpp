@@ -521,8 +521,8 @@ QStandardItem *ReceiversWidget::getStreamItem(const Jid &AStreamJid)
 		streamFont.setBold(true);
 		streamItem->setFont(streamFont);
 
-		streamItem->setBackground(ui.trvReceivers->palette().color(QPalette::Active, QPalette::Dark));
-		streamItem->setForeground(ui.trvReceivers->palette().color(QPalette::Active, QPalette::BrightText));
+		streamItem->setBackground(ui.trvReceivers->palette().color(QPalette::Active, QPalette::Highlight));
+		streamItem->setForeground(ui.trvReceivers->palette().color(QPalette::Active, QPalette::HighlightedText));
 
 		FModel->invisibleRootItem()->appendRow(streamItem);
 		ui.trvReceivers->expand(mapModelToView(streamItem));

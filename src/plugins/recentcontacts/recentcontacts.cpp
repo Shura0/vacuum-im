@@ -271,9 +271,9 @@ QVariant RecentContacts::rosterData(int AOrder, const IRosterIndex *AIndex, int 
 				switch (ARole)
 				{
 				case Qt::ForegroundRole:
-					return palette.color(QPalette::Active, QPalette::BrightText);
+					return palette.color(QPalette::Active, QPalette::HighlightedText);
 				case Qt::BackgroundRole:
-					return palette.color(QPalette::Active, QPalette::Dark);
+					return palette.color(QPalette::Active, QPalette::Highlight);
 				case RDR_FORCE_VISIBLE:
 					return 1;
 				}
