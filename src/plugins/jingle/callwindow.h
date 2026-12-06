@@ -32,6 +32,7 @@ public:
 	void setScreenSharing(bool AEnabled);
 	void setMuted(bool AMuted);
 	void setCameraEnabled(bool AEnabled);
+	void setCameraButtonEnabled(bool AEnabled);
 	void setNoCameraVisible(bool AVisible);
 	void closeBySession();
 
