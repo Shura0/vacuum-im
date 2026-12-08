@@ -39,6 +39,38 @@
 #define SHC_JMI_RETRACT_ALT  "/message/retract[@xmlns='" NS_JINGLE_MESSAGE_ALT "']"
 #define SHC_JMI_FINISH_ALT   "/message/finish[@xmlns='" NS_JINGLE_MESSAGE_ALT "']"
 
+//The JMI actions and the namespaces they are qualified by (XEP-0353).
+static const char *kJmiActions[] = { "propose", "ringing", "proceed", "accept", "reject", "retract", "finish" };
+static const char *kJmiNamespaces[] = { NS_JINGLE_MESSAGE, NS_JINGLE_MESSAGE_ALT };
+//Carbon wrappers: XEP-0353 delivers the decision of another device of the same
+//account as a carbon copy of that device's message.
+static const char *kJmiCarbonWrappers[] = { "sent", "received" };
+
+//Builds "/message/<wrapper>/forwarded/message/<action>[@xmlns='<ns>']" for every
+//combination, so the stanza handle fires on carboned JMI messages as well.
+static QStringList jmiCarbonConditions()
+{
+	QStringList conditions;
+	for (const char *jmiNamespace : kJmiNamespaces)
+		for (const char *jmiAction : kJmiActions)
+			for (const char *jmiWrapper : kJmiCarbonWrappers)
+				conditions << QString("/message/%1/forwarded/message/%2[@xmlns='%3']")
+					.arg(QString::fromLatin1(jmiWrapper), QString::fromLatin1(jmiAction), QString::fromLatin1(jmiNamespace));
+	return conditions;
+}
+
+//The forwarded <message> of a carbon copy, or a null element for a plain stanza.
+static QDomElement carbonForwardedMessage(const Stanza &AStanza)
+{
+	QDomElement carbonElem = AStanza.firstElement("sent",NS_MESSAGE_CARBONS);
+	if (carbonElem.isNull())
+		carbonElem = AStanza.firstElement("received",NS_MESSAGE_CARBONS);
+	if (carbonElem.isNull())
+		return QDomElement();
+	const QDomElement forwardedElem = Stanza::findElement(carbonElem,"forwarded",NS_MESSAGE_FORWARD);
+	return forwardedElem.firstChildElement("message");
+}
+
 #define ADR_STREAM_JID            Action::DR_StreamJid
 #define ADR_CONTACT_JID           Action::DR_Parametr1
 
@@ -345,17 +377,24 @@ bool Jingle::stanzaReadWrite(int AHandleId, const Jid &AStreamJid, Stanza &AStan
 
 	if (AStanza.kind()==STANZA_KIND_MESSAGE)
 	{
-		static const char *jmiActions[] = { "propose", "ringing", "proceed", "accept", "reject", "retract", "finish" };
-		static const char *jmiNamespaces[] = { NS_JINGLE_MESSAGE, NS_JINGLE_MESSAGE_ALT };
-		for (const char *jmiNamespace : jmiNamespaces)
+		//A decision made on another device of the same account arrives as a carbon
+		//copy, with the JMI action nested inside <sent>/<received>/<forwarded>.
+		//Work with the forwarded stanza so that the action and its real 'from'
+		//address are visible to processJmiMessage().
+		Stanza messageStanza = AStanza;
+		const QDomElement forwardedElem = carbonForwardedMessage(AStanza);
+		if (!forwardedElem.isNull())
+			messageStanza = Stanza(forwardedElem);
+
+		for (const char *jmiNamespace : kJmiNamespaces)
 		{
-			for (const char *jmiAction : jmiActions)
+			for (const char *jmiAction : kJmiActions)
 			{
-				const QDomElement jmiElem = AStanza.firstElement(QString::fromLatin1(jmiAction), QString::fromLatin1(jmiNamespace));
+				const QDomElement jmiElem = messageStanza.firstElement(QString::fromLatin1(jmiAction), QString::fromLatin1(jmiNamespace));
 				if (!jmiElem.isNull())
 				{
 					AAccept = true;
-					return processJmiMessage(AStreamJid, AStanza, jmiElem, QString::fromLatin1(jmiAction));
+					return processJmiMessage(AStreamJid, messageStanza, jmiElem, QString::fromLatin1(jmiAction));
 				}
 			}
 		}
@@ -860,6 +899,7 @@ void Jingle::onStreamOpened(IXmppStream *AXmppStream)
 	shandle.conditions.append(SHC_JMI_REJECT_ALT);
 	shandle.conditions.append(SHC_JMI_RETRACT_ALT);
 	shandle.conditions.append(SHC_JMI_FINISH_ALT);
+	shandle.conditions.append(jmiCarbonConditions());
 
 	FStanzaHandles[shandle.streamJid].append(FStanzaProcessor->insertStanzaHandle(shandle));
 
@@ -1099,10 +1139,18 @@ bool Jingle::processJmiMessage(const Jid &AStreamJid, const Stanza &AStanza,
 	const Jid from = AStanza.fromJid();
 	if (sid.isEmpty() || !from.isValid())
 		return true;
+	//A carbon copy of a message sent by this very resource is only an echo.
+	if (from == AStreamJid)
+		return true;
 
 	JingleSession *session = findSession(AStreamJid, sid);
 	if (AAction == QStringLiteral("propose"))
 	{
+		if (from.isBareEqual(AStreamJid))
+		{
+			LOG_STRM_DEBUG(AStreamJid, QString("JMI propose from our own account ignored"));
+			return true;
+		}
 		if (!Options::node(OPV_JINGLE_ENABLED).value().toBool())
 		{
 			sendJmiMessage(AStreamJid, from, QStringLiteral("reject"), sid, QStringLiteral("cancel"), tr("Calls are disabled"));

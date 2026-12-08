@@ -37,6 +37,11 @@ static const RtpPayloadType kVideoPayloadTypes[] = {
 	{96, QStringLiteral("VP8"), 90000, 0},
 };
 
+//An incoming call that nobody answers stops ringing after this delay. Without it
+//a session whose peer went silent (e.g. the caller hung up on a device that
+//never told us, or Message Carbons are not delivered) rings forever.
+static const int kRingTimeout = 60000;
+
 //Only content elements that are direct children of <jingle>; elementsByTagName() would
 //also return the <content> references inside a BUNDLE group.
 static QList<QDomElement> directContents(const QDomElement &AJingleElem)
@@ -332,6 +337,10 @@ void JingleSession::answer()
 	if (FState != IJingle::CallRinging || FTerminated || FAnswerPending)
 		return;
 
+	//The user took the call on this device: the ringing timeout is over. The
+	//branches below re-arm FJmiTimer when they still wait for the peer.
+	FJmiTimer->stop();
+
 	if (!FMediaEngine)
 	{
 		finishLocally("unsupported-applications", tr("The media engine is not available"));
@@ -398,6 +407,7 @@ void JingleSession::continueAnswer(bool AForce)
 	Stanza accept = makeSessionAction("session-accept", &jingleElem);
 	addContentElement(jingleElem);
 	FTransportSent = true;
+	FJmiTimer->stop();
 	FJingle->sendSessionAction(this, accept);
 
 	setState(IJingle::CallActive);
@@ -530,6 +540,32 @@ bool JingleSession::processJmiMessage(const QString &AAction, const QDomElement 
 	if (FInitiated && APeerJid.isValid() && !APeerJid.resource().isEmpty())
 		FTargetJid = APeerJid;
 
+	//XEP-0353: the device that answers or declines broadcasts its decision to
+	//all the responder's other devices via Message Carbons. The Jingle IQ then
+	//goes only to the device that answered, so a ringing session on this device
+	//would never hear anything else. End it locally, but do not send <finish>:
+	//that would tear down the call that is in progress on the answering device.
+	const bool anotherOwnDevice = APeerJid.isValid() && APeerJid.hasResource() &&
+		APeerJid.isBareEqual(FStreamJid) &&
+		APeerJid.resource() != FStreamJid.resource();
+	if (anotherOwnDevice && !FInitiated)
+	{
+		if (AAction == QStringLiteral("proceed") || AAction == QStringLiteral("accept"))
+		{
+			LOG_STRM_INFO(FStreamJid, QString("Jingle session '%1': call answered on another device, stopping ringing").arg(FSid));
+			FJmiFinishSent = true;
+			finishLocally(QStringLiteral("answered-elsewhere"), QString());
+			return true;
+		}
+		if (AAction == QStringLiteral("reject"))
+		{
+			LOG_STRM_INFO(FStreamJid, QString("Jingle session '%1': call declined on another device, stopping ringing").arg(FSid));
+			FJmiFinishSent = true;
+			finishLocally(QStringLiteral("declined-elsewhere"), QString());
+			return true;
+		}
+	}
+
 	if (AAction == QStringLiteral("ringing"))
 	{
 		if (FJmiAwaitingProceed)
@@ -592,7 +628,7 @@ void JingleSession::finishJmiSession(const QString &AReason, const QString &ATex
 
 void JingleSession::onJmiTimeout()
 {
-	if (FTerminated)
+	if (FTerminated || FState == IJingle::CallActive)
 		return;
 
 	if (FJmiAwaitingProceed)
@@ -608,6 +644,15 @@ void JingleSession::onJmiTimeout()
 		FJmiWaitingInitiate = false;
 		LOG_STRM_WARNING(FStreamJid, QString("Jingle session '%1': the peer did not send session-initiate after proceed").arg(FSid));
 		finishLocally("no-answer", tr("The peer did not start the call"));
+	}
+	else if (!FInitiated)
+	{
+		//The call was not answered on this device. Another resource of the same
+		//account may still take it, so keep this local: neither <finish> nor a
+		//session-terminate would tear the caller's side down for that resource.
+		LOG_STRM_INFO(FStreamJid, QString("Jingle session '%1': the call was not answered on this device").arg(FSid));
+		FJmiFinishSent = true;
+		finishLocally("no-answer", tr("No answer"));
 	}
 	else
 	{
@@ -962,6 +1007,13 @@ void JingleSession::setState(IJingle::CallState AState)
 		FWindow->setDeclineVisible(true);
 		FWindow->setHangupVisible(false);
 		FWindow->setTimerActive(false);
+		//An incoming call must not ring forever: when no decision arrives from the
+		//caller or from our other devices, stop locally after the timeout.
+		if (!FInitiated)
+		{
+			FJmiTimer->setInterval(kRingTimeout);
+			FJmiTimer->start();
+		}
 		break;
 	case IJingle::CallRingback:
 		FWindow->setStatusText(tr("Waiting for peer to answer..."));
@@ -1432,6 +1484,12 @@ QString JingleSession::callEventText(const QString &AReason) const
 		return FInitiated ? tr("Voice call declined") : tr("Voice call rejected");
 	if (AReason == "busy")
 		return tr("Voice call, peer is busy");
+	if (AReason == "answered-elsewhere")
+		return tr("Voice call answered on another device");
+	if (AReason == "declined-elsewhere")
+		return tr("Voice call declined on another device");
+	if (AReason == "alternative-session")
+		return tr("Voice call taken over by another session");
 	if (AReason == "no-answer" || AReason == "expired" || AReason == "gone")
 		return FInitiated ? tr("Voice call, no answer") : tr("Missed voice call");
 	if (AReason == "cancel" || AReason == "success")
@@ -1449,6 +1507,10 @@ QString JingleSession::reasonText(const QString &AReason) const
 		return tr("Call declined");
 	if (AReason == "busy")
 		return tr("Peer is busy");
+	if (AReason == "answered-elsewhere")
+		return tr("Call answered on another device");
+	if (AReason == "declined-elsewhere")
+		return tr("Call declined on another device");
 	if (AReason == "gone")
 		return tr("Peer has gone");
 	if (AReason == "no-answer")
