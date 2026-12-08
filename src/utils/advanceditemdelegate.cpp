@@ -555,14 +555,14 @@ void AdvancedItemDelegate::paint(QPainter *APainter, const QStyleOptionViewItem 
 {
 	QStyleOptionViewItem indexOption = indexStyleOption(AOption,AIndex);
 
-#if defined(Q_OS_WIN)
-	QStyle *style = indexOption.widget ? indexOption.widget->style() : QApplication::style();
-	if (style && style->objectName()=="windowsvista")
-	{
-		indexOption.palette.setColor(QPalette::All, QPalette::HighlightedText, indexOption.palette.color(QPalette::Active, QPalette::Text));
-		indexOption.palette.setColor(QPalette::All, QPalette::Highlight, indexOption.palette.base().color().darker(108));
-	}
-#endif
+	// drawItemText() takes the text colour from the palette's current group.
+	// Mirror the group the style uses for the item panel; otherwise a selected
+	// item in an unfocused view is drawn with the active text colour on top of
+	// the inactive selection (white on the light grey Windows selection).
+	if (!(indexOption.state & QStyle::State_Enabled))
+		indexOption.palette.setCurrentColorGroup(QPalette::Disabled);
+	else if (!(indexOption.state & QStyle::State_Active))
+		indexOption.palette.setCurrentColorGroup(QPalette::Inactive);
 
 	APainter->save();
 	APainter->setClipping(true);
@@ -1109,8 +1109,19 @@ QSize AdvancedItemDelegate::itemSizeHint(const AdvancedDelegateItem &AItem, cons
 
 void AdvancedItemDelegate::drawBackground(QPainter *APainter, const QStyleOptionViewItem &AIndexOption) const
 {
-	QStyle *style = AIndexOption.widget ? AIndexOption.widget->style() : QApplication::style();
-	style->proxy()->drawPrimitive(QStyle::PE_PanelItemViewItem,&AIndexOption,APainter,AIndexOption.widget);
+	if (AIndexOption.state & QStyle::State_Selected)
+	{
+		// Paint the selection from the same palette group that supplies the
+		// text colour. The native item panel has its own inactive selection
+		// colour (a light grey on Windows) which does not pair with the
+		// palette's HighlightedText.
+		APainter->fillRect(AIndexOption.rect, AIndexOption.palette.brush(QPalette::Highlight));
+	}
+	else
+	{
+		QStyle *style = AIndexOption.widget ? AIndexOption.widget->style() : QApplication::style();
+		style->proxy()->drawPrimitive(QStyle::PE_PanelItemViewItem,&AIndexOption,APainter,AIndexOption.widget);
+	}
 }
 
 void AdvancedItemDelegate::drawFocusRect(QPainter *APainter, const QStyleOptionViewItem &AIndexOption, const QRect &ARect) const
