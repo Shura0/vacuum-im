@@ -21,6 +21,8 @@
 #include <definitions/optionvalues.h>
 
 static double pcmRms(const char *AData, int ABytes);
+static QByteArray samplesToInt16(const QByteArray &AData, QAudioFormat::SampleFormat AFormat);
+static QByteArray int16ToSamples(const QByteArray &AData, QAudioFormat::SampleFormat AFormat);
 
 typedef void (*OpusEncoderDestroyFunc)(void *AEncoder);
 typedef void (*OpusDecoderDestroyFunc)(void *ADecoder);
@@ -447,8 +449,11 @@ void MediaEngine::onDtlsStateChanged(int AState)
 	{
 	case DtlsSrtp::StateConnected:
 		emit dtlsConnected();
+		//A missing microphone or an unsupported device format must not end an
+		//otherwise working call: the signaling, video and the peer's audio stay
+		//up, and only the local devices are reported as unavailable.
 		if (!startAudio())
-			emitFailed(tr("Failed to initialize the audio devices"));
+			emit audioUnavailable(FAudioError);
 		break;
 	case DtlsSrtp::StateFailed:
 		emitFailed(tr("The encrypted media handshake failed"));
@@ -655,8 +660,14 @@ void MediaEngine::drainPlayback()
 			QByteArray(FPcmBuffer.constData(), samples * OpusChannels * int(sizeof(short))));
 		if (!pcm.isEmpty())
 		{
-			FPlaybackIo->write(pcm);
-			FStatPlaybackBytes += pcm.size();
+			//The sink may only accept float/s32 samples while the codec path
+			//stays on s16 all the way to this boundary.
+			const QByteArray devicePcm = int16ToSamples(pcm, FSinkFormat.sampleFormat());
+			if (!devicePcm.isEmpty())
+			{
+				FPlaybackIo->write(devicePcm);
+				FStatPlaybackBytes += devicePcm.size();
+			}
 		}
 		FPlayoutDue -= samples;
 		written += samples;
@@ -691,7 +702,8 @@ void MediaEngine::captureAndSend()
 		return;
 	}
 
-	FCapturePending.append(FCaptureConverter.convert(FCaptureIo->readAll()));
+	const QByteArray captured = samplesToInt16(FCaptureIo->readAll(), FSourceFormat.sampleFormat());
+	FCapturePending.append(FCaptureConverter.convert(captured));
 	//Keep at most 200 ms of captured audio; the timer normally drains every frame
 	if (FCapturePending.size() > OpusFrameBytes * 10)
 		FCapturePending.remove(0, FCapturePending.size() - OpusFrameBytes * 10);
@@ -832,30 +844,140 @@ static double pcmRms(const char *AData, int ABytes)
 	return qSqrt(sum / count);
 }
 
+//The codec and the converter work on interleaved 16-bit PCM, but a device may
+//only offer 32-bit float (typical for WASAPI shared mode) or 32-bit integer.
+//The preferred sample format is tried first so that a device which advertises
+//one format but reports more combinations for another still uses its native one.
+static QList<QAudioFormat::SampleFormat> supportedSampleFormats(const QAudioDevice &ADevice)
+{
+	QList<QAudioFormat::SampleFormat> formats;
+	const QAudioFormat::SampleFormat preferred = ADevice.preferredFormat().sampleFormat();
+	if (preferred == QAudioFormat::Int16 || preferred == QAudioFormat::Float || preferred == QAudioFormat::Int32)
+		formats.append(preferred);
+	foreach (QAudioFormat::SampleFormat format,
+		QList<QAudioFormat::SampleFormat>() << QAudioFormat::Int16 << QAudioFormat::Float << QAudioFormat::Int32)
+	{
+		if (!formats.contains(format))
+			formats.append(format);
+	}
+	return formats;
+}
+
 static QAudioFormat negotiateFormat(const QAudioDevice &ADevice)
 {
-	QList<int> rates;
-	rates.append(48000);
 	const QAudioFormat preferred = ADevice.preferredFormat();
-	if (preferred.sampleRate() > 0 && !rates.contains(preferred.sampleRate()))
+
+	QList<int> rates;
+	if (preferred.sampleRate() > 0)
 		rates.append(preferred.sampleRate());
-	foreach (int rate, QList<int>() << 44100 << 32000 << 16000 << 8000)
+	foreach (int rate, QList<int>() << 48000 << 44100 << 32000 << 16000 << 8000)
 		if (!rates.contains(rate))
 			rates.append(rate);
 
-	foreach (int rate, rates)
+	QList<int> channelCounts;
+	if (preferred.channelCount() > 0)
+		channelCounts.append(preferred.channelCount());
+	foreach (int channels, QList<int>() << 2 << 1)
+		if (!channelCounts.contains(channels))
+			channelCounts.append(channels);
+
+	foreach (QAudioFormat::SampleFormat format, supportedSampleFormats(ADevice))
 	{
-		foreach (int channels, QList<int>() << 2 << 1)
+		foreach (int rate, rates)
 		{
-			QAudioFormat format;
-			format.setSampleRate(rate);
-			format.setChannelCount(channels);
-			format.setSampleFormat(QAudioFormat::Int16);
-			if (ADevice.isFormatSupported(format))
-				return format;
+			foreach (int channels, channelCounts)
+			{
+				QAudioFormat formatValue;
+				formatValue.setSampleRate(rate);
+				formatValue.setChannelCount(channels);
+				formatValue.setSampleFormat(format);
+				if (ADevice.isFormatSupported(formatValue))
+					return formatValue;
+			}
 		}
 	}
 	return QAudioFormat();
+}
+
+static QString formatName(QAudioFormat::SampleFormat AFormat)
+{
+	switch (AFormat)
+	{
+	case QAudioFormat::UInt8:
+		return QStringLiteral("u8");
+	case QAudioFormat::Int16:
+		return QStringLiteral("s16");
+	case QAudioFormat::Int32:
+		return QStringLiteral("s32");
+	case QAudioFormat::Float:
+		return QStringLiteral("float");
+	default:
+		return QStringLiteral("unknown");
+	}
+}
+
+//Convert a device's samples to the 16-bit PCM expected by AudioConverter and
+//Opus. Incomplete trailing samples are dropped; a QIODevice never returns a
+//partial sample in normal operation.
+static QByteArray samplesToInt16(const QByteArray &AData, QAudioFormat::SampleFormat AFormat)
+{
+	if (AFormat == QAudioFormat::Int16)
+		return AData;
+
+	QByteArray result;
+	if (AFormat == QAudioFormat::Float)
+	{
+		const int count = AData.size() / int(sizeof(float));
+		result.reserve(count * int(sizeof(short)));
+		const float *samples = reinterpret_cast<const float *>(AData.constData());
+		for (int i = 0; i < count; ++i)
+		{
+			const double value = qBound(-1.0, double(samples[i]), 1.0);
+			const short sample = short(qRound(value * 32767.0));
+			result.append(reinterpret_cast<const char *>(&sample), int(sizeof(short)));
+		}
+	}
+	else if (AFormat == QAudioFormat::Int32)
+	{
+		const int count = AData.size() / int(sizeof(qint32));
+		result.reserve(count * int(sizeof(short)));
+		const qint32 *samples = reinterpret_cast<const qint32 *>(AData.constData());
+		for (int i = 0; i < count; ++i)
+		{
+			const short sample = short(qBound(-32768, int(samples[i] / 65536), 32767));
+			result.append(reinterpret_cast<const char *>(&sample), int(sizeof(short)));
+		}
+	}
+	return result;
+}
+
+static QByteArray int16ToSamples(const QByteArray &AData, QAudioFormat::SampleFormat AFormat)
+{
+	if (AFormat == QAudioFormat::Int16)
+		return AData;
+
+	const int count = AData.size() / int(sizeof(short));
+	const short *samples = reinterpret_cast<const short *>(AData.constData());
+	QByteArray result;
+	if (AFormat == QAudioFormat::Float)
+	{
+		result.reserve(count * int(sizeof(float)));
+		for (int i = 0; i < count; ++i)
+		{
+			const float sample = float(double(samples[i]) / 32768.0);
+			result.append(reinterpret_cast<const char *>(&sample), int(sizeof(float)));
+		}
+	}
+	else if (AFormat == QAudioFormat::Int32)
+	{
+		result.reserve(count * int(sizeof(qint32)));
+		for (int i = 0; i < count; ++i)
+		{
+			const qint32 sample = qint32(samples[i]) * 65536;
+			result.append(reinterpret_cast<const char *>(&sample), int(sizeof(qint32)));
+		}
+	}
+	return result;
 }
 
 //A saved device is identified by its id; the options page stores the hex of
@@ -887,77 +1009,105 @@ bool MediaEngine::startAudio()
 		LOG_WARNING(QString("MediaEngine: saved input device is not available, using '%1'").arg(inputDevice.description()));
 	if (!savedOutputId.isEmpty() && QString::fromLatin1(outputDevice.id().toHex()) != savedOutputId)
 		LOG_WARNING(QString("MediaEngine: saved output device is not available, using '%1'").arg(outputDevice.description()));
+	FAudioError.clear();
+	bool audioOk = true;
 	if (inputDevice.isNull() || outputDevice.isNull())
-		return false;
+	{
+		FAudioError = tr("No audio input or output device is available");
+		LOG_WARNING(QString("MediaEngine: %1, input '%2', output '%3'").
+			arg(FAudioError, inputDevice.description(), outputDevice.description()));
+		audioOk = false;
+	}
 
 	//The device may refuse 48 kHz stereo: a headset microphone is often mono and
 	//a Bluetooth link prefers its own rate. The codec side stays at 48 kHz, the
-	//converter at the device boundary adapts rate and channel count.
-	FSourceFormat = negotiateFormat(inputDevice);
-	FSinkFormat = negotiateFormat(outputDevice);
-	if (!FSourceFormat.isValid() || !FSinkFormat.isValid())
+	//converter at the device boundary adapts rate, channels and sample format.
+	if (audioOk)
 	{
-		LOG_WARNING(QString("MediaEngine: the selected audio devices do not accept any 16-bit format, "
-		                    "input '%1', output '%2'").arg(inputDevice.description(), outputDevice.description()));
-		return false;
-	}
-	if (FSourceFormat.sampleRate() != OpusSampleRate || FSourceFormat.channelCount() != OpusChannels ||
-		FSinkFormat.sampleRate() != OpusSampleRate || FSinkFormat.channelCount() != OpusChannels)
-	{
-		LOG_INFO(QString("MediaEngine: audio format adapted, capture %1 Hz/%2 ch, playback %3 Hz/%4 ch, codec %5 Hz/%6 ch").
-			arg(FSourceFormat.sampleRate()).arg(FSourceFormat.channelCount()).
-			arg(FSinkFormat.sampleRate()).arg(FSinkFormat.channelCount()).
-			arg(OpusSampleRate).arg(OpusChannels));
-	}
-	LOG_INFO(QString("MediaEngine: audio devices, input '%1' %2 Hz/%3 ch, output '%4' %5 Hz/%6 ch").
-		arg(inputDevice.description()).arg(FSourceFormat.sampleRate()).arg(FSourceFormat.channelCount()).
-		arg(outputDevice.description()).arg(FSinkFormat.sampleRate()).arg(FSinkFormat.channelCount()));
-	FCaptureConverter.configure(FSourceFormat.sampleRate(), FSourceFormat.channelCount(),
-		OpusSampleRate, OpusChannels);
-	FPlaybackConverter.configure(OpusSampleRate, OpusChannels,
-		FSinkFormat.sampleRate(), FSinkFormat.channelCount());
-
-	FSource = new QAudioSource(inputDevice, FSourceFormat, this);
-	FSink = new QAudioSink(outputDevice, FSinkFormat, this);
-	FSource->setBufferSize(FSourceFormat.bytesForDuration(80000)); //80 ms
-	FSink->setBufferSize(FSinkFormat.bytesForDuration(80000));
-
-	//The canceller filters the microphone with the audio we are playing. It is
-	//optional: without the WebRTC library, or when the user turned it off on the
-	//Calls options page, the call simply has no echo control.
-	delete FEchoCanceller;
-	FEchoCanceller = nullptr;
-	if (Options::node(OPV_JINGLE_AEC).value().toBool())
-	{
-		EchoCanceller *echo = new EchoCanceller;
-		if (echo->initialize())
+		FSourceFormat = negotiateFormat(inputDevice);
+		FSinkFormat = negotiateFormat(outputDevice);
+		if (!FSourceFormat.isValid())
 		{
-			FEchoCanceller = echo;
-			LOG_INFO(QString("MediaEngine: echo cancellation enabled (%1)").arg(echo->description()));
+			FAudioError = tr("The microphone has no supported sample format");
+			LOG_WARNING(QString("MediaEngine: %1, input '%2'").arg(FAudioError, inputDevice.description()));
+			audioOk = false;
+		}
+		if (!FSinkFormat.isValid())
+		{
+			if (FAudioError.isEmpty())
+				FAudioError = tr("The playback device has no supported sample format");
+			LOG_WARNING(QString("MediaEngine: %1, output '%2'").arg(FAudioError, outputDevice.description()));
+			audioOk = false;
+		}
+	}
+	if (audioOk)
+	{
+		if (FSourceFormat.sampleRate() != OpusSampleRate || FSourceFormat.channelCount() != OpusChannels ||
+			FSinkFormat.sampleRate() != OpusSampleRate || FSinkFormat.channelCount() != OpusChannels ||
+			FSourceFormat.sampleFormat() != QAudioFormat::Int16 || FSinkFormat.sampleFormat() != QAudioFormat::Int16)
+		{
+			LOG_INFO(QString("MediaEngine: audio format adapted, capture %1 Hz/%2 ch/%3, playback %4 Hz/%5 ch/%6, codec %7 Hz/%8 ch/s16").
+				arg(FSourceFormat.sampleRate()).arg(FSourceFormat.channelCount()).arg(formatName(FSourceFormat.sampleFormat())).
+				arg(FSinkFormat.sampleRate()).arg(FSinkFormat.channelCount()).arg(formatName(FSinkFormat.sampleFormat())).
+				arg(OpusSampleRate).arg(OpusChannels));
+		}
+		LOG_INFO(QString("MediaEngine: audio devices, input '%1' %2 Hz/%3 ch/%4, output '%5' %6 Hz/%7 ch/%8").
+			arg(inputDevice.description()).arg(FSourceFormat.sampleRate()).arg(FSourceFormat.channelCount()).
+			arg(formatName(FSourceFormat.sampleFormat())).
+			arg(outputDevice.description()).arg(FSinkFormat.sampleRate()).arg(FSinkFormat.channelCount()).
+			arg(formatName(FSinkFormat.sampleFormat())));
+		FCaptureConverter.configure(FSourceFormat.sampleRate(), FSourceFormat.channelCount(),
+			OpusSampleRate, OpusChannels);
+		FPlaybackConverter.configure(OpusSampleRate, OpusChannels,
+			FSinkFormat.sampleRate(), FSinkFormat.channelCount());
+
+		FSource = new QAudioSource(inputDevice, FSourceFormat, this);
+		FSink = new QAudioSink(outputDevice, FSinkFormat, this);
+		FSource->setBufferSize(FSourceFormat.bytesForDuration(80000)); //80 ms
+		FSink->setBufferSize(FSinkFormat.bytesForDuration(80000));
+
+		//The canceller filters the microphone with the audio we are playing. It is
+		//optional: without the WebRTC library, or when the user turned it off on the
+		//Calls options page, the call simply has no echo control.
+		delete FEchoCanceller;
+		FEchoCanceller = nullptr;
+		if (Options::node(OPV_JINGLE_AEC).value().toBool())
+		{
+			EchoCanceller *echo = new EchoCanceller;
+			if (echo->initialize())
+			{
+				FEchoCanceller = echo;
+				LOG_INFO(QString("MediaEngine: echo cancellation enabled (%1)").arg(echo->description()));
+			}
+			else
+			{
+				delete echo;
+				LOG_INFO("MediaEngine: echo cancellation is not available, calls have no echo control");
+			}
 		}
 		else
 		{
-			delete echo;
-			LOG_INFO("MediaEngine: echo cancellation is not available, calls have no echo control");
+			LOG_INFO("MediaEngine: echo cancellation is disabled in the options");
+		}
+
+		FCaptureIo = FSource->start();
+		FPlaybackIo = FSink->start();
+		if (!FCaptureIo || !FPlaybackIo)
+		{
+			FAudioError = tr("Failed to open the audio devices");
+			LOG_WARNING(QString("MediaEngine: %1, input '%2', output '%3'").
+				arg(FAudioError, inputDevice.description(), outputDevice.description()));
+			stopAudio();
+			audioOk = false;
 		}
 	}
-	else
-	{
-		LOG_INFO("MediaEngine: echo cancellation is disabled in the options");
-	}
 
-	FCaptureIo = FSource->start();
-	FPlaybackIo = FSink->start();
-	if (!FCaptureIo || !FPlaybackIo)
-	{
-		stopAudio();
-		return false;
-	}
-
-	FAudioActive = true;
+	if (audioOk)
+		FAudioActive = true;
 
 	//Start the playout and the RTCP clock from a clean state: packets that
-	//arrived before the media path was ready must not add latency
+	//arrived before the media path was ready must not add latency. Video and
+	//RTCP are started even when only the local audio path is unavailable.
 	FJitter.reset(clockMs());
 	FSeqTracker.reset();
 	FLastPlayoutMs = -1;
@@ -973,7 +1123,7 @@ bool MediaEngine::startAudio()
 		FVideoTransmitter->setQualityMode(Options::node(OPV_JINGLE_VIDEO_QUALITY).value().toInt());
 		FVideoTransmitter->start();
 	}
-	return true;
+	return audioOk;
 }
 
 void MediaEngine::stopAudio()

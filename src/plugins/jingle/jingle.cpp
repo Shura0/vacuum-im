@@ -1179,6 +1179,7 @@ bool Jingle::processJmiMessage(const Jid &AStreamJid, const Stanza &AStanza,
 		LOG_STRM_DEBUG(AStreamJid, QString("JMI action '%1' for unknown session '%2' ignored").arg(AAction, sid));
 		return true;
 	}
+	LOG_STRM_INFO(AStreamJid, QString("JMI action '%1' for session '%2' received from %3").arg(AAction, sid, from.full()));
 	session->processJmiMessage(AAction, AJmiElem, AStanza.fromJid());
 	return true;
 }
