@@ -18,6 +18,8 @@ name: Build (Windows)
 on:
   workflow_dispatch:
   push:
+    branches: ['**']
+    tags: ['v*']
   pull_request:
 
 jobs:
@@ -169,7 +171,43 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: vacuum-im-${{ env.PACKAGE_VERSION }}-windows-x64
+          # Stable name so the release job can fetch it without knowing the version.
+          name: vacuum-im-windows-x64
           path: dist/vacuum
           if-no-files-found: error
           retention-days: 14
+
+  # Публикует Windows-сборку в тот же релиз, что и Linux-job. Артефакт лежит
+  # каталогом (portable-сборка), поэтому перед выгрузкой он упаковывается в zip
+  # с версией в имени.
+  release:
+    name: Publish release (Windows)
+    needs: windows
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download portable build
+        uses: actions/download-artifact@v4
+        with:
+          name: vacuum-im-windows-x64
+          path: dist
+
+      - name: Pack into a zip
+        run: |
+          set -euo pipefail
+          cd dist
+          zip -r "../vacuum-im-${{ github.ref_name }}-windows-x64.zip" .
+          cd ..
+          ls -lh "vacuum-im-${{ github.ref_name }}-windows-x64.zip"
+
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Vacuum-IM ${{ github.ref_name }}
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: vacuum-im-${{ github.ref_name }}-windows-x64.zip
+          fail_on_unmatched_files: true
