@@ -6,6 +6,8 @@ name: Build
 
 on:
   push:
+    branches: ['**']
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -78,13 +80,21 @@ jobs:
             qt6-l10n-tools qt6-multimedia-dev qt6-svg-dev qt6-tools-dev \
             libssl-dev libsrtp2-dev libx11-dev libxss-dev zlib1g-dev
 
+      # On a v* tag push the published .deb must carry the tag version, so it
+      # is taken from GITHUB_REF_NAME; branch and PR builds package the
+      # fallback version from package.cmake instead.
+      - name: Resolve package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: echo "RELEASE_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+
       - name: Configure
         run: |
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX=/usr \
             -DINSTALL_SDK=OFF \
-            -DPLUGIN_adiummessagestyle=OFF
+            -DPLUGIN_adiummessagestyle=OFF \
+            ${RELEASE_VERSION:+-DVACUUM_RELEASE_VERSION=$RELEASE_VERSION}
 
       - name: Build
         run: |
@@ -110,3 +120,38 @@ jobs:
           name: vacuum-im-deb
           path: build/*.deb
           if-no-files-found: error
+
+  # Publishes the release when the push came from a v* tag. Plain pushes and PRs
+  # do not run this job: without a tag there is nothing to publish.
+  release:
+    name: Publish release (DEB)
+    needs: deb
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    # Concurrency groups are repository-wide, so this is the same group as the
+    # release job in windows.yml: it serialises the two publishers of a tag
+    # instead of letting them race on the release (see the action-gh-release
+    # README, "Use one publisher per release").
+    concurrency:
+      group: publish-release-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - name: Download DEB package
+        uses: actions/download-artifact@v4
+        with:
+          name: vacuum-im-deb
+          path: dist
+
+      - name: Publish
+        # v2.6.2 is the last maintained v2 release and runs on the deprecated
+        # Node 20 runtime; v3 runs on Node 24.
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Vacuum-IM ${{ github.ref_name }}
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: dist/*.deb
+          fail_on_unmatched_files: true

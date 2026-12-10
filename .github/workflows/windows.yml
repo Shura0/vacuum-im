@@ -18,6 +18,8 @@ name: Build (Windows)
 on:
   workflow_dispatch:
   push:
+    branches: ['**']
+    tags: ['v*']
   pull_request:
 
 jobs:
@@ -26,13 +28,6 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-
-      - name: Read version
-        shell: pwsh
-        run: |
-          $version = (Select-String -Path src/definitions/version.h `
-            -Pattern '#define\s+CLIENT_VERSION\s+"([^"]+)"').Matches[0].Groups[1].Value
-          "PACKAGE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Install Qt 6.8
         uses: jurplel/install-qt-action@v4
@@ -169,7 +164,56 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: vacuum-im-${{ env.PACKAGE_VERSION }}-windows-x64
+          # Stable name so the release job can fetch it without knowing the version.
+          name: vacuum-im-windows-x64
           path: dist/vacuum
           if-no-files-found: error
           retention-days: 14
+
+  # Publishes the Windows build to the same release as the Linux job. The
+  # artifact is a directory (the portable build), so it is packed into a zip
+  # carrying the version in its name before upload.
+  release:
+    name: Publish release (Windows)
+    needs: windows
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    # Concurrency groups are repository-wide, so this is the same group as the
+    # release job in build.yml: it serialises the two publishers of a tag
+    # instead of letting them race on the release (see the action-gh-release
+    # README, "Use one publisher per release").
+    concurrency:
+      group: publish-release-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - name: Download portable build
+        uses: actions/download-artifact@v4
+        with:
+          name: vacuum-im-windows-x64
+          path: dist
+
+      - name: Pack into a zip
+        env:
+          # Pass the tag through the environment instead of interpolating it
+          # into the script: ref names may legally contain shell metacharacters.
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cd dist
+          zip -r "../vacuum-im-${TAG}-windows-x64.zip" .
+          cd ..
+          ls -lh "vacuum-im-${TAG}-windows-x64.zip"
+
+      - name: Publish
+        # v2.6.2 is the last maintained v2 release and runs on the deprecated
+        # Node 20 runtime; v3 runs on Node 24.
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Vacuum-IM ${{ github.ref_name }}
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: vacuum-im-${{ github.ref_name }}-windows-x64.zip
+          fail_on_unmatched_files: true
