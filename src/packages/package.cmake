@@ -24,13 +24,40 @@ set(VER_MINOR 3)
 set(VER_PATCH 0)
 set(VERSION "${VER_MAJOR}.${VER_MINOR}.${VER_PATCH}")
 
-if (NOT (SVNREVISION STREQUAL "" OR SVNREVISION STREQUAL "Unversioned directory"))
+# Release packaging: CI passes the pushed v* tag as this variable so that the
+# published .deb carries the tag version instead of the development default
+# above (e.g. -DVACUUM_RELEASE_VERSION=1.4.0-beta). Non-tag builds leave it
+# empty and keep packaging VERSION.
+set(VACUUM_RELEASE_VERSION "" CACHE STRING "Package version taken from a release tag")
+if (VACUUM_RELEASE_VERSION)
+	string(REGEX REPLACE "^v" "" VACUUM_RELEASE_VERSION "${VACUUM_RELEASE_VERSION}")
+	# Debian reads "-" as the separator before the packaging revision, so the
+	# tag's prerelease marker becomes the canonical "~beta" form, which also
+	# sorts before the final release in dpkg's version comparison.
+	string(REGEX REPLACE "[-+]" "~" VACUUM_RELEASE_VERSION "${VACUUM_RELEASE_VERSION}")
+	string(REGEX MATCH "^([0-9]+)\\.([0-9]+)\\.([0-9]+)(~[A-Za-z0-9.~]*)?$" _verMatch "${VACUUM_RELEASE_VERSION}")
+	if (NOT _verMatch)
+		message(FATAL_ERROR "VACUUM_RELEASE_VERSION '${VACUUM_RELEASE_VERSION}' is not a <major>.<minor>.<patch>[-prerelease] tag version")
+	endif (NOT _verMatch)
+	set(VER_MAJOR "${CMAKE_MATCH_1}")
+	set(VER_MINOR "${CMAKE_MATCH_2}")
+	set(VER_PATCH "${CMAKE_MATCH_3}")
+	set(VERSION "${VACUUM_RELEASE_VERSION}")
+endif (VACUUM_RELEASE_VERSION)
+
+# A tag is authoritative: never decorate its version with the legacy -r<svn>
+# revision, whose "-" would also break Debian's version parsing.
+if (NOT VACUUM_RELEASE_VERSION AND NOT (SVNREVISION STREQUAL "" OR SVNREVISION STREQUAL "Unversioned directory"))
 	set(VERSION "${VERSION}-r${SVNREVISION}")
-endif (NOT (SVNREVISION STREQUAL "" OR SVNREVISION STREQUAL "Unversioned directory"))
+endif (NOT VACUUM_RELEASE_VERSION AND NOT (SVNREVISION STREQUAL "" OR SVNREVISION STREQUAL "Unversioned directory"))
 
 set(CPACK_PACKAGE_VERSION_MAJOR ${VER_MAJOR})
 set(CPACK_PACKAGE_VERSION_MINOR ${VER_MINOR})
 set(CPACK_PACKAGE_VERSION_PATCH ${VER_PATCH})
+# The DEB generator builds its Version field (and DEB-DEFAULT file name) from
+# CPACK_PACKAGE_VERSION, which otherwise falls back to <major>.<minor>.<patch>
+# and would drop a tag's prerelease suffix (1.4.0~beta -> 1.4.0).
+set(CPACK_PACKAGE_VERSION "${VERSION}")
 set(CPACK_PACKAGE_VENDOR "http://vacuum-im.googlecode.com")
 set(CPACK_PACKAGE_INSTALL_DIRECTORY "Vacuum-IM")
 set(CPACK_RESOURCE_FILE_README "${CMAKE_SOURCE_DIR}/README")
