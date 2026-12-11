@@ -13,6 +13,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QDomDocument>
+#include <QElapsedTimer> // PERF-PROBE: remove after diagnosing the outgoing-message stall
 #include <QRandomGenerator>
 #include <QSet>
 #include <QTimer>
@@ -632,8 +633,25 @@ void OmemoAccount::cacheMessage(const QString &AMessageId, const QByteArray &APl
 	while (data.messageCache.size() > 6000)
 		data.messageCache.erase(data.messageCache.begin());
 	FStore->markDirty();
-	if (FCrypto != nullptr)
-		FCrypto->flush();
+	// The cached body is not security state (the ratchet sessions are
+	// persisted synchronously by the crypto), so its store write is coalesced:
+	// one message caches its id, the payload key and seven peer+time keys, and
+	// flushing on every one of them rewrote the whole encrypted store inside
+	// the send/display path. A losing flush only costs a later archive copy
+	// re-decryption attempt, never the message keys.
+	scheduleStoreFlush();
+}
+
+void OmemoAccount::scheduleStoreFlush()
+{
+	if (FCacheFlushScheduled)
+		return;
+	FCacheFlushScheduled = true;
+	QTimer::singleShot(0,this,[this]() {
+		FCacheFlushScheduled = false;
+		if (FCrypto != nullptr)
+			FCrypto->flush();
+	});
 }
 
 bool OmemoAccount::cachedMessage(const QString &AMessageId, QByteArray &APlain) const
@@ -749,8 +767,13 @@ bool OmemoAccount::encryptMessage(const QString &ATargetJid, const QByteArray &A
 	LOG_STRM_INFO(FStreamJid,QString("OMEMO encrypt targets=%1").arg(targetInfo.join(QLatin1Char(','))));
 
 	OmemoEnvelope::Data data;
-	if (!OmemoEnvelope::encrypt(FCrypto,targets,APlain,data,AError))
+	QElapsedTimer encryptTimer; // PERF-PROBE: remove after diagnosing the outgoing-message stall
+	encryptTimer.start();
+	if (!OmemoEnvelope::encrypt(FCrypto,targets,APlain,data,AError)) {
+		LOG_STRM_INFO(FStreamJid,QString("OMEMO encrypt FAILED in %1 ms").arg(encryptTimer.elapsed()));
 		return false;
+	}
+	LOG_STRM_INFO(FStreamJid,QString("OMEMO envelope done in %1 ms (targets=%2)").arg(encryptTimer.elapsed()).arg(targets.count()));
 
 	QDomDocument document;
 	AEncrypted = OmemoEnvelope::toXml(document,data);

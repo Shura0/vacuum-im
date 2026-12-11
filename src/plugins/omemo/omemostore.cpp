@@ -260,6 +260,21 @@ bool OmemoStore::load()
 		return false;
 	}
 
+	// Stores written before the compression change carry the raw JSON, which
+	// always starts with '{'; compressed payloads start with the 4-byte length
+	// header of qCompress. Old files are rewritten compressed on the next save.
+	if (!payload.startsWith('{'))
+	{
+		const QByteArray inflated = qUncompress(payload);
+		if (inflated.isEmpty() || !inflated.startsWith('{'))
+		{
+			FLastError = QStringLiteral("cannot uncompress OMEMO store payload");
+			FLoaded = false;
+			return false;
+		}
+		payload = inflated;
+	}
+
 	if (!deserialize(payload))
 	{
 		FLoaded = false;
@@ -300,7 +315,14 @@ bool OmemoStore::save()
 
 	QByteArray cipher;
 	QByteArray tag;
-	if (!encryptPayload(key,nonce,serialize(),cipher,tag,error))
+	// The JSON payload compresses several times over: it holds the base64 of
+	// dozens of keys and up to thousands of cached message bodies (the time
+	// keys store the same text under several ids), and every store rewrite
+	// serializes, encrypts and replaces the whole blob. Compressing before
+	// encrypting keeps the per-message flushes cheap as the store grows. The
+	// plaintext never leaves the local 0600 file and no peer can observe the
+	// compressed sizes incrementally, so there is no length oracle here.
+	if (!encryptPayload(key,nonce,qCompress(serialize(),6),cipher,tag,error))
 	{
 		FLastError = QStringLiteral("cannot encrypt OMEMO store: %1").arg(error);
 		return false;

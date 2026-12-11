@@ -4,6 +4,7 @@
 
 #include <QMouseEvent>
 #include <QApplication>
+#include <QElapsedTimer> // PERF-PROBE: remove after diagnosing the outgoing-message stall
 #include <QPointer>
 #include <QTextBrowser>
 #include <QTextDocument>
@@ -378,7 +379,14 @@ bool ChatMessageHandler::messageEditSendProcesse(int AOrder, IMessageEditWidget 
 			Message message;
 			message.setType(Message::Chat).setTo(window->contactJid().full());
 			if (FMessageProcessor->textToMessage(AWidget->document(),message))
-				return FMessageProcessor->sendMessage(window->streamJid(),message,IMessageProcessor::DirectionOut);
+			{
+				QElapsedTimer sendTimer; // PERF-PROBE: remove after diagnosing the outgoing-message stall
+				sendTimer.start();
+				bool sent = FMessageProcessor->sendMessage(window->streamJid(),message,IMessageProcessor::DirectionOut);
+				LOG_INFO(QString("[ChatMessageHandler] PERF-PROBE sendMessage took %1 ms, sent=%2")
+					.arg(sendTimer.elapsed()).arg(int(sent)));
+				return sent;
+			}
 		}
 	}
 	return false;

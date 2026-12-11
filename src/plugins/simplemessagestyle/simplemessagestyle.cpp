@@ -2,6 +2,7 @@
 #include <utils/qtcompat.h>
 
 #include <QDir>
+#include <QElapsedTimer> // PERF-PROBE: remove after diagnosing the outgoing-message stall
 #include <QFile>
 #include <QRegularExpression>
 #include <QDomDocument>
@@ -345,6 +346,8 @@ bool SimpleMessageStyle::appendContent(QWidget *AWidget, const QString &AHtml, c
 
 		ContentItem item;
 		int startPos = cursor.position();
+		QElapsedTimer appendTimer; // PERF-PROBE: remove after diagnosing the outgoing-message stall
+		appendTimer.start();
 		// The body is bounded by transient marker characters: the whole content
 		// must be parsed in a single insertion (the templates are table-based
 		// and splitting it would break the frames that the correction patches
@@ -358,8 +361,13 @@ bool SimpleMessageStyle::appendContent(QWidget *AWidget, const QString &AHtml, c
 		messageHtml += marksHtml;
 		content.replace(MessagePlaceholder, messageHtml);
 		cursor.insertHtml(content);
+		qint64 insertMs = appendTimer.elapsed(); // PERF-PROBE
 		if (transientBounds)
 			registerMessageBounds(view->document(), contextManager, startPos, cursor.position());
+		qint64 boundsMs = appendTimer.elapsed() - insertMs; // PERF-PROBE
+		if (insertMs + boundsMs >= 5)
+			LOG_INFO(QString("PERF-PROBE appendContent: insert=%1 ms, bounds=%2 ms, kind=%3")
+				.arg(insertMs).arg(boundsMs).arg(AOptions.kind));
 		item.size = cursor.position()-startPos;
 
 		if (scrollAtEnd)

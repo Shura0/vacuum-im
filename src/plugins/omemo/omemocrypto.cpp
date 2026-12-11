@@ -1074,8 +1074,9 @@ bool OmemoCrypto::encrypt(const QString &AJid, quint32 ADeviceId, const QByteArr
 	if (result < 0 || ACipher.isEmpty())
 		return setError(QStringLiteral("cannot encrypt OMEMO message: %1").arg(result),AErrorOut);
 
-	if (!flush())
-		return setError(FLastError,AErrorOut);
+	// The caller (OmemoEnvelope::encrypt) flushes the store once after the
+	// whole envelope: save() rewrites the entire serialized encrypted store,
+	// flushing per device made sending to N devices N times slower.
 	return true;
 }
 

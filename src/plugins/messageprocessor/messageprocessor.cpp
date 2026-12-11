@@ -2,6 +2,7 @@
 #include "messageprocessor.h"
 
 #include <QVariant>
+#include <QElapsedTimer> // PERF-PROBE: remove after diagnosing the outgoing-message stall
 #include <QTextCursor>
 #include <QRegularExpression>
 #include <definitions/namespaces.h>
@@ -236,22 +237,32 @@ void MessageProcessor::removeActiveStream(const Jid &AStreamJid)
 
 bool MessageProcessor::sendMessage(const Jid &AStreamJid, Message &AMessage, int ADirection)
 {
+	QElapsedTimer perfTimer; // PERF-PROBE: remove after diagnosing the outgoing-message stall
 	if (processMessage(AStreamJid,AMessage,ADirection))
 	{
+		const qint64 processMs = perfTimer.elapsed(); // PERF-PROBE
 		if (ADirection == IMessageProcessor::DirectionOut)
 		{
 			Stanza stanza = AMessage.stanza(); // Ignore changes in StanzaProcessor
 			if (FStanzaProcessor && FStanzaProcessor->sendStanzaOut(AStreamJid,stanza))
 			{
+				const qint64 stanzaMs = perfTimer.elapsed(); // PERF-PROBE
 				displayMessage(AStreamJid,AMessage,ADirection);
+				const qint64 displayMs = perfTimer.elapsed(); // PERF-PROBE
 				emit messageSent(AMessage);
+				LOG_INFO(QString("[MessageProcessor] PERF-PROBE send: process=%1 ms, stanzaOut=%2 ms, display=%3 ms, messageSent=%4 ms")
+					.arg(processMs).arg(stanzaMs-processMs).arg(displayMs-stanzaMs).arg(perfTimer.elapsed()-displayMs)); // PERF-PROBE
 				return true;
 			}
 		}
 		else 
 		{
+			const qint64 stanzaMs = perfTimer.elapsed(); // PERF-PROBE
 			displayMessage(AStreamJid,AMessage,ADirection);
+			const qint64 displayMs = perfTimer.elapsed(); // PERF-PROBE
 			emit messageReceived(AMessage);
+			LOG_INFO(QString("[MessageProcessor] PERF-PROBE recv: process=%1 ms, display=%2 ms, messageReceived=%3 ms")
+				.arg(processMs).arg(displayMs-stanzaMs).arg(perfTimer.elapsed()-displayMs)); // PERF-PROBE
 			return true;
 		}
 	}

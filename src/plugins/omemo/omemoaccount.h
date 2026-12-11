@@ -148,6 +148,9 @@ private:
 	bool isOwnJid(const QString &AJid) const;
 
 private:
+	void scheduleStoreFlush(); // PERF: coalesced cache-write flush
+
+private:
 	Omemo *FPlugin;
 	IAccount *FAccount;
 	IStanzaProcessor *FStanzaProcessor;
@@ -158,6 +161,7 @@ private:
 	OmemoCrypto *FCrypto;
 	int FPepHandler;
 	bool FStarted;
+	bool FCacheFlushScheduled = false;
 
 	QHash<QString, QList<quint32> > FDeviceLists;
 	QHash<QString, qint64> FDeviceListTimes;

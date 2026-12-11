@@ -129,14 +129,20 @@ bool OmemoEnvelope::encrypt(OmemoCrypto *ACrypto, const QList<Target> &ATargets,
 
 	const QByteArray keyTag = key + tag;
 	QList<EncryptedKey> keys;
+	bool encrypted = true;
+	QString encryptError;
 	for (const Target &target : ATargets)
 	{
 		QByteArray signalCipher;
 		bool preKey = false;
 		QString error;
 		if (!ACrypto->encrypt(target.jid,target.deviceId,keyTag,signalCipher,preKey,&error))
-			return setError(QStringLiteral("cannot encrypt OMEMO key for %1/%2: %3")
-				.arg(target.jid).arg(target.deviceId).arg(error),AError);
+		{
+			encryptError = QStringLiteral("cannot encrypt OMEMO key for %1/%2: %3")
+				.arg(target.jid).arg(target.deviceId).arg(error);
+			encrypted = false;
+			break;
+		}
 
 		EncryptedKey keyEntry;
 		keyEntry.deviceId = target.deviceId;
@@ -144,6 +150,16 @@ bool OmemoEnvelope::encrypt(OmemoCrypto *ACrypto, const QList<Target> &ATargets,
 		keyEntry.preKey = preKey;
 		keys.append(keyEntry);
 	}
+
+	// The ratchet states of all the targets are persisted with a single store
+	// write. Encrypting advanced them in memory even on a partial failure, so
+	// the flush runs on both paths: leaving the advanced states unpersisted
+	// would roll them back on the next start and reuse message keys.
+	const bool flushed = ACrypto->flush();
+	if (!encrypted)
+		return setError(encryptError,AError);
+	if (!flushed)
+		return setError(QStringLiteral("cannot persist OMEMO sessions"),AError);
 
 	AData.sid = ACrypto->deviceId();
 	AData.iv = iv;

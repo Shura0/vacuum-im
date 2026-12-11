@@ -65,6 +65,9 @@ public:
 
 	bool hasSession(const QString &AJid, quint32 ADeviceId) const;
 
+	// Encrypts for one device and advances its ratchet state in the store.
+	// Does not persist: the caller batches a single flush() for the whole
+	// envelope (save() rewrites the full encrypted store).
 	bool encrypt(const QString &AJid, quint32 ADeviceId, const QByteArray &APlain,
 		QByteArray &ACipher, bool &APreKey, QString *AError = nullptr);
 	bool decryptPreKey(const QString &AJid, quint32 ADeviceId, const QByteArray &ACipher,
