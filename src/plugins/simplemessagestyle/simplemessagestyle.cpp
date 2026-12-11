@@ -30,11 +30,17 @@
 // The bounds are placed around the message body only: the sender, the time
 // and the service marks of the content template stay outside of them, so a
 // plain-text copy of a selection can keep just the original message text.
+// The bound characters are invisible only in fonts which carry zero-width
+// glyphs for them (DejaVu on Linux). Windows fonts do not cover the Specials
+// block, so Qt would paint the missing-glyph boxes there: the bounds are
+// therefore shrunk and painted transparent to stay out of sight regardless
+// of the font coverage.
 static QString wrapCopyableMessageBody(const QString &AHtml)
 {
-	return QStringLiteral("<span>") + QString(SMS_MESSAGE_BODY_START) + QStringLiteral("</span>")
+	const QString marker = QStringLiteral("<span style=\"font-size:1px; color:transparent\">");
+	return marker + QString(SMS_MESSAGE_BODY_START) + QStringLiteral("</span>")
 		+ AHtml
-		+ QStringLiteral("<span>") + QString(SMS_MESSAGE_BODY_END) + QStringLiteral("</span>");
+		+ marker + QString(SMS_MESSAGE_BODY_END) + QStringLiteral("</span>");
 }
 
 static const char *SenderColors[] =  {

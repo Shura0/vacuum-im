@@ -7,7 +7,9 @@
 // them around the body only, so the sender, the time and the marks stay
 // outside and are dropped when the selection is copied as plain text.
 // The mark plugins use U+200B..U+200D and U+2060..U+206F as their invisible
-// anchors, so the bounds must be different characters.
+// anchors, so the bounds must be different characters. Fonts may not carry
+// zero-width glyphs for them (Windows fonts miss the Specials block), so
+// the style engine must paint the bounds hidden, not just emit them.
 #define SMS_MESSAGE_BODY_START             QChar(0xFFF9)
 #define SMS_MESSAGE_BODY_END               QChar(0xFFFA)
 
