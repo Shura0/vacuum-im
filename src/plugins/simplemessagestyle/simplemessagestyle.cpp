@@ -31,6 +31,43 @@
 // sender and the time cells stand before it, the service marks after it.
 static const QString MessagePlaceholder = QStringLiteral("%message%");
 
+// Resolves the transient body markers of the just inserted content [AFrom,ATo)
+// to a registered body range and removes them from the document. The first
+// start marker and the last end marker of the region bound the body: the user
+// text may contain either character and those must stay in place.
+static void registerMessageBounds(QTextDocument *ADocument, IMessageDocumentContextManager *AManager, int AFrom, int ATo)
+{
+	const QString startMark = QString(SMS_MESSAGE_BODY_START);
+	const QString endMark = QString(SMS_MESSAGE_BODY_END);
+
+	QTextCursor startFound = ADocument->find(startMark, AFrom);
+	if (startFound.isNull() || startFound.selectionStart() >= ATo)
+		return;
+	const int start = startFound.selectionStart();
+
+	int end = -1;
+	QTextCursor endFound = ADocument->find(endMark, start+1);
+	while (!endFound.isNull() && endFound.selectionStart() < ATo)
+	{
+		end = endFound.selectionStart();
+		endFound = ADocument->find(endMark, endFound.selectionEnd());
+	}
+	if (end < 0)
+		return;
+
+	// The end marker goes first, so the start marker position stays valid;
+	// removing the start marker then shifts the body end left by one.
+	QTextCursor edit(ADocument);
+	edit.setPosition(end);
+	edit.setPosition(end+1,QTextCursor::KeepAnchor);
+	edit.removeSelectedText();
+	edit.setPosition(start);
+	edit.setPosition(start+1,QTextCursor::KeepAnchor);
+	edit.removeSelectedText();
+
+	AManager->registerMessageBody(ADocument, start, end-1);
+}
+
 static const char *SenderColors[] =  {
 	"blue", "blueviolet", "brown", "cadetblue", "chocolate", "coral", "cornflowerblue", "crimson",
 	"darkblue", "darkcyan", "darkgoldenrod", "darkgreen", "darkmagenta", "darkolivegreen", "darkorange",
@@ -308,31 +345,21 @@ bool SimpleMessageStyle::appendContent(QWidget *AWidget, const QString &AHtml, c
 
 		ContentItem item;
 		int startPos = cursor.position();
-		// The copyable body is bounded by the document coordinates around the
-		// %message% placeholder: the sender and the time cells are inserted
-		// before it, the service marks after it, and the range is registered
-		// as metadata. No invisible marker characters reach the text, so no
-		// font coverage can make them visible (Windows fonts paint the
-		// Specials block as glyph boxes).
-		const int bodyPlaceholder = AOptions.kind == IMessageStyleContentOptions::KindMessage && contextManager
-			? content.indexOf(MessagePlaceholder) : -1;
-		if (bodyPlaceholder >= 0)
-		{
-			cursor.insertHtml(content.left(bodyPlaceholder));
-			const int bodyStart = cursor.position();
-			cursor.insertHtml(messageHtml);
-			const int bodyEnd = cursor.position();
-			if (!marksHtml.isEmpty())
-				cursor.insertHtml(marksHtml);
-			cursor.insertHtml(content.mid(bodyPlaceholder + MessagePlaceholder.length()));
-			contextManager->registerMessageBody(view->document(), bodyStart, bodyEnd);
-		}
-		else
-		{
-			messageHtml += marksHtml;
-			content.replace(MessagePlaceholder, messageHtml);
-			cursor.insertHtml(content);
-		}
+		// The body is bounded by transient marker characters: the whole content
+		// must be parsed in a single insertion (the templates are table-based
+		// and splitting it would break the frames that the correction patches
+		// measure), and right after the insertion the markers are resolved to a
+		// registered range and removed. Nothing invisible is left in the
+		// document, so no font coverage can paint it (the permanent U+FFF9
+		// bounds showed as glyph boxes on Windows).
+		const bool transientBounds = AOptions.kind == IMessageStyleContentOptions::KindMessage && contextManager;
+		if (transientBounds)
+			messageHtml = QString(SMS_MESSAGE_BODY_START) + messageHtml + QString(SMS_MESSAGE_BODY_END);
+		messageHtml += marksHtml;
+		content.replace(MessagePlaceholder, messageHtml);
+		cursor.insertHtml(content);
+		if (transientBounds)
+			registerMessageBounds(view->document(), contextManager, startPos, cursor.position());
 		item.size = cursor.position()-startPos;
 
 		if (scrollAtEnd)

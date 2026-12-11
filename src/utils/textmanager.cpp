@@ -143,12 +143,16 @@ QTextDocumentFragment TextManager::getTrimmedTextFragment(const QTextDocumentFra
 }
 
 // Zero-width characters are used as invisible anchors by the message marks
-// plugins. They are not part of the text the user wrote.
+// plugins. They are not part of the text the user wrote. The body bound
+// characters are stripped too: they are transient markers which the style
+// engine removes right after the insertion, this only defends against a
+// stray one surviving the resolution.
 static bool isInvisibleMarkChar(const QChar &AChar)
 {
 	const ushort code = AChar.unicode();
 	return code==0x200B || code==0x200C || code==0x200D
-		|| (code>=0x2060 && code<=0x206F);
+		|| (code>=0x2060 && code<=0x206F)
+		|| code==0xFFF9 || code==0xFFFA;
 }
 
 static QString stripInvisibleMarks(const QString &AText)

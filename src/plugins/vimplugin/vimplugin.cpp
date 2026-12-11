@@ -2220,8 +2220,11 @@ QString VimPlugin::messageCopyText(QTextDocument *ADocument, int AStart, int AEn
 	for (int i=body.size()-1; i>=0; --i)
 	{
 		const ushort code = body.at(i).unicode();
+		// the 0xFFF9/0xFFFA are the transient body bounds of the style
+		// engine, removed right after the insertion; stripped defensively
 		if (code==0x200B || code==0x200C || code==0x200D
-			|| (code>=0x2060 && code<=0x206F))
+			|| (code>=0x2060 && code<=0x206F)
+			|| code==0xFFF9 || code==0xFFFA)
 			body.remove(i,1);
 	}
 

@@ -146,16 +146,19 @@ Outputs land in `build/plugins/*.so` and `build/` (loader). Plugins install to
 
 - Tabs for indentation in C++; Qt naming (`A`-prefixed args, `F`-prefixed
   members). Source is a mix of older style, so match the file you touch.
-- Never mark invisible things with characters in message documents. The
-  copyable message-body bounds are document metadata registered by
-  `simplemessagestyle` into `IMessageDocumentContextManager`
-  (`registerMessageBody`/`messageBodyRanges`, maintained through trimming by
-  `removeMessageContextsInRange`/`resetMessageContexts`); the copy paths
-  (`TextManager::getCopyableText` with ranges) and the `vimplugin` query the
-  ranges. Embedded invisible anchors depend on font glyph coverage: the old
-  U+FFF9/U+FFFA bounds painted as glyph boxes on Windows (Segoe UI misses
-  the Specials block). The mark plugins' anchors (U+200B..U+200D,
-  U+2060..U+206F) are tolerated because both platforms' fonts cover them.
+- Never leave invisible marker characters in message documents. The copyable
+  message-body bounds are injected as transient U+FFF9/U+FFFA characters, the
+  whole content is parsed in a single `insertHtml` (the templates are
+  table-based — splitting an insertion breaks the frames that the
+  `messagecorrect` in-place patches measure), and the style engine resolves
+  the characters to ranges of `IMessageDocumentContextManager`
+  (`registerMessageBody`/`messageBodyRanges`) removing them immediately.
+  Copy paths (`TextManager::getCopyableText` with ranges) and the `vimplugin`
+  query the ranges, never scan the text. Permanent invisible anchors depend
+  on font glyph coverage: the old U+FFF9/U+FFFA bounds painted as glyph boxes
+  on Windows (Segoe UI misses the Specials block). The mark plugins' anchors
+  (U+200B..U+200D, U+2060..U+206F) are tolerated because both platforms'
+  fonts cover them.
 - Plugin sources are listed explicitly in each plugin's `.cmake`
   (`<name>.cmake`), not globbed — add new files there.
 - New plugin scaffolding: `src/plugins/newplugin.sh` (+ `.bat`), registered in

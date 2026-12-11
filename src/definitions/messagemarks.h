@@ -1,13 +1,21 @@
 #ifndef MESSAGEMARKS_H
 #define MESSAGEMARKS_H
 
-// The bounds of the copyable message body are not characters: the style
-// engine registers them as document metadata in IMessageDocumentContextManager
-// (messageBodyRanges), because invisible anchors in the text depend on the
-// font coverage - Windows fonts paint the Specials block as glyph boxes.
-// The mark plugins below still use U+200B..U+200D and U+2060..U+206F as
-// their invisible anchors; those code points are covered by the system
-// fonts of both platforms.
+#include <QChar>
+
+// The transient bounds of the copyable message body. The style engine injects
+// them around the body of a message, parses the whole content in a single
+// insertion, and resolves the characters to a registered range of
+// IMessageDocumentContextManager (registerMessageBody/messageBodyRanges)
+// before removing them from the document. The copy paths and the vim plugin
+// query the ranges, they never scan the text: invisible anchors kept in the
+// text depend on the font coverage, and the old permanent bounds painted as
+// glyph boxes on Windows (the system fonts miss the Specials block).
+// The mark plugins still use U+200B..U+200D and U+2060..U+206F as their
+// invisible anchors; those code points are covered by the system fonts of
+// both platforms.
+#define SMS_MESSAGE_BODY_START             QChar(0xFFF9)
+#define SMS_MESSAGE_BODY_END               QChar(0xFFFA)
 
 // Reserved content slot filled with the message marks (delivery receipts,
 // chat markers, the edited note and the OMEMO status).
