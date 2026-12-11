@@ -27,21 +27,9 @@
 #define SCROLL_TIMEOUT                      100
 #define SHARED_STYLE_PATH                   RESOURCES_DIR "/" RSR_STORAGE_SIMPLEMESSAGESTYLES "/" FILE_STORAGE_SHARED_DIR
 
-// The bounds are placed around the message body only: the sender, the time
-// and the service marks of the content template stay outside of them, so a
-// plain-text copy of a selection can keep just the original message text.
-// The bound characters are invisible only in fonts which carry zero-width
-// glyphs for them (DejaVu on Linux). Windows fonts do not cover the Specials
-// block, so Qt would paint the missing-glyph boxes there: the bounds are
-// therefore shrunk and painted transparent to stay out of sight regardless
-// of the font coverage.
-static QString wrapCopyableMessageBody(const QString &AHtml)
-{
-	const QString marker = QStringLiteral("<span style=\"font-size:1px; color:transparent\">");
-	return marker + QString(SMS_MESSAGE_BODY_START) + QStringLiteral("</span>")
-		+ AHtml
-		+ marker + QString(SMS_MESSAGE_BODY_END) + QStringLiteral("</span>");
-}
+// The keyword of the content template where the message body is placed: the
+// sender and the time cells stand before it, the service marks after it.
+static const QString MessagePlaceholder = QStringLiteral("%message%");
 
 static const char *SenderColors[] =  {
 	"blue", "blueviolet", "brown", "cadetblue", "chocolate", "coral", "cornflowerblue", "crimson",
@@ -115,6 +103,15 @@ SimpleMessageStyle::~SimpleMessageStyle()
 void SimpleMessageStyle::setIMessageWidgets(IMessageWidgets *AWidgets)
 {
 	FMessageWidgets = AWidgets;
+	// the views created before the widgets interface was wired can resolve
+	// the copyable body ranges of their documents only now
+	IMessageDocumentContextManager *contextManager = documentContextManager();
+	foreach (QWidget *widget, FWidgetStatus.keys())
+	{
+		StyleViewer *view = qobject_cast<StyleViewer *>(widget);
+		if (view)
+			view->setDocumentContextManager(contextManager);
+	}
 }
 
 bool SimpleMessageStyle::isValid() const
@@ -137,8 +134,15 @@ QWidget *SimpleMessageStyle::createWidget(const IMessageStyleOptions &AOptions, 
 	StyleViewer *view = new StyleViewer(AParent);
 	if (FNetworkAccessManager)
 		view->setNetworkAccessManager(FNetworkAccessManager);
+	view->setDocumentContextManager(documentContextManager());
 	changeOptions(view,AOptions,true);
 	return view;
+}
+
+IMessageDocumentContextManager *SimpleMessageStyle::documentContextManager() const
+{
+	return FMessageWidgets
+		? qobject_cast<IMessageDocumentContextManager *>(FMessageWidgets->instance()) : NULL;
 }
 
 QString SimpleMessageStyle::senderColorById(const QString &ASenderId) const
@@ -260,6 +264,11 @@ bool SimpleMessageStyle::appendContent(QWidget *AWidget, const QString &AHtml, c
 		bool scrollAtEnd = wstatus.stickToBottom && !AOptions.noScroll;
 
 		QTextCursor cursor(view->document());
+		// The context manager owns the copyable body ranges of the document
+		// (see IMessageDocumentContextManager); without it the styles still
+		// render fine, there is just no plain-text copy bookkeeping.
+		IMessageDocumentContextManager *contextManager = documentContextManager();
+
 		int maxMessages = Options::node(OPV_MESSAGES_MAXMESSAGESINWINDOW).value().toInt();
 		if (maxMessages>0 && wstatus.content.count()>maxMessages+10)
 		{
@@ -272,13 +281,8 @@ bool SimpleMessageStyle::appendContent(QWidget *AWidget, const QString &AHtml, c
 			// MessageWidgets owns the boundary metadata for feature plugins.
 			// Invalidate contexts for the whole messages being trimmed before the
 			// QTextDocument adjusts their QTextCursor positions.
-			if (FMessageWidgets)
-			{
-				IMessageDocumentContextManager *contextManager =
-					qobject_cast<IMessageDocumentContextManager *>(FMessageWidgets->instance());
-				if (contextManager)
-					contextManager->removeMessageContextsInRange(view->document(), wstatus.contentStartPosition, removeSize);
-			}
+			if (contextManager)
+				contextManager->removeMessageContextsInRange(view->document(), wstatus.contentStartPosition, removeSize);
 
 			cursor.setPosition(wstatus.contentStartPosition);
 			cursor.setPosition(wstatus.contentStartPosition+removeSize,QTextCursor::KeepAnchor);
@@ -300,14 +304,35 @@ bool SimpleMessageStyle::appendContent(QWidget *AWidget, const QString &AHtml, c
 		fillContentKeywords(content,AOptions,wstatus);
 		QString messageHtml = prepareMessage(AHtml,AOptions);
 		messageHtml = processStyleContent(AWidget, messageHtml, AOptions);
-		if (AOptions.kind == IMessageStyleContentOptions::KindMessage)
-			messageHtml = wrapCopyableMessageBody(messageHtml);
-		messageHtml += processContentSlots(AWidget, content, AOptions);
-		content.replace("%message%",messageHtml);
+		QString marksHtml = processContentSlots(AWidget, content, AOptions);
 
 		ContentItem item;
 		int startPos = cursor.position();
-		cursor.insertHtml(content);
+		// The copyable body is bounded by the document coordinates around the
+		// %message% placeholder: the sender and the time cells are inserted
+		// before it, the service marks after it, and the range is registered
+		// as metadata. No invisible marker characters reach the text, so no
+		// font coverage can make them visible (Windows fonts paint the
+		// Specials block as glyph boxes).
+		const int bodyPlaceholder = AOptions.kind == IMessageStyleContentOptions::KindMessage && contextManager
+			? content.indexOf(MessagePlaceholder) : -1;
+		if (bodyPlaceholder >= 0)
+		{
+			cursor.insertHtml(content.left(bodyPlaceholder));
+			const int bodyStart = cursor.position();
+			cursor.insertHtml(messageHtml);
+			const int bodyEnd = cursor.position();
+			if (!marksHtml.isEmpty())
+				cursor.insertHtml(marksHtml);
+			cursor.insertHtml(content.mid(bodyPlaceholder + MessagePlaceholder.length()));
+			contextManager->registerMessageBody(view->document(), bodyStart, bodyEnd);
+		}
+		else
+		{
+			messageHtml += marksHtml;
+			content.replace(MessagePlaceholder, messageHtml);
+			cursor.insertHtml(content);
+		}
 		item.size = cursor.position()-startPos;
 
 		if (scrollAtEnd)

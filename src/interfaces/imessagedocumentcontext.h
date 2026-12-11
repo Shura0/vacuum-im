@@ -1,6 +1,8 @@
 #ifndef IMESSAGEDOCUMENTCONTEXT_H
 #define IMESSAGEDOCUMENTCONTEXT_H
 
+#include <QList>
+#include <QPair>
 #include <QPointer>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -32,10 +34,23 @@ public:
     // Invalidates every context associated with a full document reset.
     virtual void resetMessageContexts(QTextDocument *ADocument) = 0;
     // Call before removing a range containing whole messages. This removes
-    // contexts whose message start lies in [APosition, APosition + ALength).
+    // contexts and message bodies whose start lies in [APosition, APosition + ALength).
     virtual void removeMessageContextsInRange(QTextDocument *ADocument, int APosition, int ALength) = 0;
+
+    // The copyable body of a message: the range between the sender/time cells
+    // and the service marks. The style engine registers it right after
+    // appending a message. The bounds are stored in QTextCursors, which the
+    // document keeps valid through the later edits (trimming, in-place
+    // patches), so no marker characters are ever placed into the text -
+    // font coverage decided the invisibility of such characters and that was
+    // fragile (Windows fonts paint the Specials block as glyph boxes).
+    virtual bool registerMessageBody(QTextDocument *ADocument, int AStart, int AEnd) = 0;
+    // The [start,end) ranges of all registered message bodies of the
+    // document, in document order. Views which copy a selection intersect
+    // it with these ranges (see TextManager::getCopyableText).
+    virtual QList< QPair<int,int> > messageBodyRanges(QTextDocument *ADocument) const = 0;
 };
 
-Q_DECLARE_INTERFACE(IMessageDocumentContextManager, "Vacuum.Plugin.IMessageDocumentContextManager/1.0")
+Q_DECLARE_INTERFACE(IMessageDocumentContextManager, "Vacuum.Plugin.IMessageDocumentContextManager/2.0")
 
 #endif // IMESSAGEDOCUMENTCONTEXT_H

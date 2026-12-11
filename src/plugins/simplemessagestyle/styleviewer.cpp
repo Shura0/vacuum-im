@@ -9,6 +9,7 @@
 #include <QMouseEvent>
 #include <QToolTip>
 
+#include <interfaces/imessagedocumentcontext.h>
 #include <utils/textmanager.h>
 
 StyleViewer::StyleViewer(QWidget *AParent) : AnimatedTextBrowser(AParent)
@@ -29,6 +30,11 @@ StyleViewer::~StyleViewer()
 
 }
 
+void StyleViewer::setDocumentContextManager(IMessageDocumentContextManager *AManager)
+{
+	FDocumentContextManager = AManager;
+}
+
 void StyleViewer::mousePressEvent(QMouseEvent *AEvent)
 {
 	QTextBrowser::mousePressEvent(AEvent);
@@ -43,9 +49,16 @@ void StyleViewer::keyPressEvent(QKeyEvent *AEvent)
 		const QTextCursor cursor = textCursor();
 		if (cursor.hasSelection())
 		{
+			// Only the original message text is copied: the sender, the time
+			// and the service marks stay outside of the registered body ranges.
+			const int selStart = qMin(cursor.anchor(),cursor.position());
+			const int selEnd = qMax(cursor.anchor(),cursor.position());
+			const QList< QPair<int,int> > bodyRanges = FDocumentContextManager
+				? FDocumentContextManager->messageBodyRanges(document()) : QList< QPair<int,int> >();
+
 			QMimeData *data = new QMimeData;
 			data->setHtml(cursor.selection().toHtml());
-			data->setText(TextManager::getCopyableText(cursor.selection()));
+			data->setText(TextManager::getCopyableText(document(), selStart, selEnd, bodyRanges));
 			QApplication::clipboard()->setMimeData(data);
 		}
 		return;

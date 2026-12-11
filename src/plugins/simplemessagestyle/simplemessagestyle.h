@@ -63,6 +63,8 @@
 #define MSO_BG_COLOR                        "bgColor"
 #define MSO_BG_IMAGE_FILE                   "bgImageFile"
 
+class IMessageDocumentContextManager;
+
 class SimpleMessageStyle :
 	public QObject,
 	public IMessageStyle
@@ -120,6 +122,7 @@ protected:
 	void loadTemplates();
 	void loadSenderColors();
 	QString loadFileData(const QString &AFileName, const QString &DefValue) const;
+	IMessageDocumentContextManager *documentContextManager() const;
 protected:
 	QString makeStyleTemplate() const;
 	void fillStyleKeywords(QString &AHtml, const IMessageStyleOptions &AOptions) const;

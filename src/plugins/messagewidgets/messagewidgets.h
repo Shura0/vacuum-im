@@ -100,6 +100,8 @@ public:
 	virtual int nextMessagePosition(const MessageDocumentContext &AContext) const;
 	virtual void resetMessageContexts(QTextDocument *ADocument);
 	virtual void removeMessageContextsInRange(QTextDocument *ADocument, int APosition, int ALength);
+	virtual bool registerMessageBody(QTextDocument *ADocument, int AStart, int AEnd);
+	virtual QList< QPair<int,int> > messageBodyRanges(QTextDocument *ADocument) const;
 signals:
 	void addressCreated(IMessageAddress *AAddress);
 	void infoWidgetCreated(IMessageInfoWidget *AInfoWidget);
@@ -149,13 +151,23 @@ private:
 		QTextCursor cursor;
 		bool atStart = false;
 	};
+	struct MessageBody
+	{
+		// The cursors follow the document edits, so the registered body
+		// survives the trimming of the older messages and the in-place
+		// patches of the corrected ones.
+		QTextCursor start;
+		QTextCursor end;
+	};
 	struct DocumentMessageContexts
 	{
 		QPointer<QTextDocument> document;
 		quint64 generation = 1;
 		QList<MessageMarker> markers;
+		QList<MessageBody> bodies;
 	};
 	int documentContextIndex(QTextDocument *ADocument) const;
+	int ensureDocumentContexts(QTextDocument *ADocument);
 	IMainWindow *FMainWindow;
 	IOptionsManager *FOptionsManager;
 private:

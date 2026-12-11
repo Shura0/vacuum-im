@@ -9,6 +9,7 @@
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextDocumentWriter>
+#include <QTextEdit>
 #include <definitions/resources.h>
 #include <definitions/menuicons.h>
 #include <definitions/actiongroups.h>
@@ -225,10 +226,10 @@ int MessageWidgets::documentContextIndex(QTextDocument *ADocument) const
 	return -1;
 }
 
-bool MessageWidgets::beginMessageContext(QTextDocument *ADocument, MessageDocumentContext &AContext)
+int MessageWidgets::ensureDocumentContexts(QTextDocument *ADocument)
 {
 	if (!ADocument)
-		return false;
+		return -1;
 
 	// Reclaim contexts for documents which have already been destroyed.
 	for (int i = FDocumentMessageContexts.count() - 1; i >= 0; --i)
@@ -244,6 +245,17 @@ bool MessageWidgets::beginMessageContext(QTextDocument *ADocument, MessageDocume
 		index = FDocumentMessageContexts.count() - 1;
 		connect(ADocument, &QObject::destroyed, this, &MessageWidgets::onMessageDocumentDestroyed);
 	}
+	return index;
+}
+
+bool MessageWidgets::beginMessageContext(QTextDocument *ADocument, MessageDocumentContext &AContext)
+{
+	if (!ADocument)
+		return false;
+
+	const int index = ensureDocumentContexts(ADocument);
+	if (index < 0)
+		return false;
 
 	QTextCursor marker(ADocument);
 	marker.movePosition(QTextCursor::End);
@@ -325,6 +337,7 @@ void MessageWidgets::resetMessageContexts(QTextDocument *ADocument)
 
 	DocumentMessageContexts &contexts = FDocumentMessageContexts[index];
 	contexts.markers.clear();
+	contexts.bodies.clear();
 	++contexts.generation;
 	if (contexts.generation == 0)
 		contexts.generation = 1;
@@ -350,6 +363,54 @@ void MessageWidgets::removeMessageContextsInRange(QTextDocument *ADocument, int 
 		if (messageStart >= APosition && qint64(messageStart) < rangeEnd)
 			markers.removeAt(i);
 	}
+
+	QList<MessageBody> &bodies = FDocumentMessageContexts[index].bodies;
+	for (int i = bodies.count() - 1; i >= 0; --i)
+	{
+		const int bodyStart = bodies.at(i).start.position();
+		if (bodyStart >= APosition && qint64(bodyStart) < rangeEnd)
+			bodies.removeAt(i);
+	}
+}
+
+bool MessageWidgets::registerMessageBody(QTextDocument *ADocument, int AStart, int AEnd)
+{
+	if (AStart < 0 || AStart >= AEnd)
+		return false;
+
+	const int index = ensureDocumentContexts(ADocument);
+	if (index < 0)
+		return false;
+
+	QTextCursor start(ADocument);
+	start.setPosition(AStart);
+	QTextCursor end(ADocument);
+	end.setPosition(AEnd);
+
+	MessageBody body;
+	body.start = start;
+	body.end = end;
+	FDocumentMessageContexts[index].bodies.append(body);
+	return true;
+}
+
+QList< QPair<int,int> > MessageWidgets::messageBodyRanges(QTextDocument *ADocument) const
+{
+	QList< QPair<int,int> > ranges;
+
+	const int index = documentContextIndex(ADocument);
+	if (index < 0)
+		return ranges;
+
+	const QList<MessageBody> &bodies = FDocumentMessageContexts.at(index).bodies;
+	for (const MessageBody &body : bodies)
+	{
+		const int start = body.start.position();
+		const int end = body.end.position();
+		if (start < end)
+			ranges.append(qMakePair(start, end));
+	}
+	return ranges;
 }
 
 void MessageWidgets::onMessageDocumentDestroyed()
@@ -789,7 +850,19 @@ void MessageWidgets::onViewWidgetContextMenu(const QPoint &APosition, Menu *AMen
 		// full urls are copied to the clipboard instead of them.
 		QVariantMap copyData;
 		copyData["html"] = textSelection.toHtml();
-		copyData["text"] = TextManager::getCopyableText(textSelection);
+		// Only the message bodies of the selection are copied: the style engine
+		// registered their ranges in the document (IMessageDocumentContextManager).
+		QTextEdit *textEdit = widget != NULL ? qobject_cast<QTextEdit *>(widget->styleWidget()) : NULL;
+		if (textEdit != NULL)
+		{
+			const QTextCursor selection = textEdit->textCursor();
+			const int selStart = qMin(selection.anchor(),selection.position());
+			const int selEnd = qMax(selection.anchor(),selection.position());
+			copyData["text"] = TextManager::getCopyableText(textEdit->document(), selStart, selEnd,
+				messageBodyRanges(textEdit->document()));
+		}
+		else
+			copyData["text"] = TextManager::getCopyableText(textSelection);
 		copyAction->setData(ADR_CONTEXT_DATA,copyData);
 		connect(copyAction,SIGNAL(triggered(bool)),SLOT(onViewContextCopyActionTriggered(bool)));
 		AMenu->addAction(copyAction,AG_MWVWCM_MESSAGEWIDGETS_COPY,true);

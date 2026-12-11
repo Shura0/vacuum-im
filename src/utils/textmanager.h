@@ -1,6 +1,8 @@
 #ifndef TEXTMANAGER_H
 #define TEXTMANAGER_H
 
+#include <QList>
+#include <QPair>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextDocumentFragment>
@@ -23,6 +25,12 @@ public:
 	// The text of the fragment for the clipboard: the full urls are used for the
 	// links of the images, their text is shortened for the display only
 	static QString getCopyableText(const QTextDocumentFragment &AFragment);
+	// The text of the [AStart,AEnd) selection of the document for the clipboard:
+	// only the parts which fall into the message body ranges registered by the
+	// style engine are copied (the sender, the time and the service marks stay
+	// outside), the bodies are joined with a line feed. A selection which covers
+	// no body copies itself.
+	static QString getCopyableText(QTextDocument *ADocument, int AStart, int AEnd, const QList< QPair<int,int> > &ABodyRanges);
 private:
 	TextManager();
 };

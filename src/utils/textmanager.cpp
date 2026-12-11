@@ -4,8 +4,6 @@
 #include <QTextBlock>
 #include <QTextCursor>
 
-#include <definitions/messagemarks.h>
-
 #include <algorithm>
 #include <functional>
 
@@ -150,8 +148,7 @@ static bool isInvisibleMarkChar(const QChar &AChar)
 {
 	const ushort code = AChar.unicode();
 	return code==0x200B || code==0x200C || code==0x200D
-		|| (code>=0x2060 && code<=0x206F)
-		|| code==0xFFF9 || code==0xFFFA;
+		|| (code>=0x2060 && code<=0x206F);
 }
 
 static QString stripInvisibleMarks(const QString &AText)
@@ -164,48 +161,7 @@ static QString stripInvisibleMarks(const QString &AText)
 	return result;
 }
 
-// Keep only the text between the body bounds placed by the style engine.
-// The sender, the time and the service marks live outside of them.
-static QString messageBodyForCopy(const QString &AText)
-{
-	const bool hasStart = AText.contains(SMS_MESSAGE_BODY_START);
-	const bool hasEnd = AText.contains(SMS_MESSAGE_BODY_END);
-	if (!hasStart && !hasEnd)
-		return stripInvisibleMarks(AText);
-
-	// A selection which starts inside a message has no leading bound in it.
-	bool inside = !hasStart && hasEnd;
-	bool hasBody = false;
-	QString result;
-	for (int i=0; i<AText.size(); ++i)
-	{
-		const QChar ch = AText.at(i);
-		if (ch == SMS_MESSAGE_BODY_START)
-		{
-			inside = true;
-			continue;
-		}
-		if (ch == SMS_MESSAGE_BODY_END)
-		{
-			if (inside && hasBody)
-				result += QChar::LineFeed;
-			inside = false;
-			continue;
-		}
-		if (isInvisibleMarkChar(ch))
-			continue;
-		if (inside)
-		{
-			result += ch;
-			hasBody = true;
-		}
-	}
-	if (result.endsWith(QChar::LineFeed))
-		result.chop(1);
-	return result;
-}
-
-QString TextManager::getCopyableText(const QTextDocumentFragment &AFragment)
+static QString fragmentToCopyableText(const QTextDocumentFragment &AFragment)
 {
 	if (AFragment.isEmpty())
 		return QString();
@@ -244,7 +200,56 @@ QString TextManager::getCopyableText(const QTextDocumentFragment &AFragment)
 		replace.insertText(url);
 	}
 
-	return messageBodyForCopy(doc.toPlainText());
+	return stripInvisibleMarks(doc.toPlainText());
+}
+
+QString TextManager::getCopyableText(const QTextDocumentFragment &AFragment)
+{
+	return fragmentToCopyableText(AFragment);
+}
+
+QString TextManager::getCopyableText(QTextDocument *ADocument, int AStart, int AEnd, const QList< QPair<int,int> > &ABodyRanges)
+{
+	if (ADocument == NULL || AStart >= AEnd)
+		return QString();
+
+	// The callers pass the exclusive end of the selection, which may be the
+	// position behind the last character; the document addresses are clamped.
+	const int lastPosition = ADocument->characterCount() - 1;
+	AStart = qBound(0, AStart, lastPosition);
+	AEnd = qBound(0, AEnd, lastPosition);
+	if (AStart >= AEnd)
+		return QString();
+
+	// Only the message bodies of the selection are copied: the sender, the
+	// time and the service marks live outside of the ranges registered by
+	// the style engine (see IMessageDocumentContextManager).
+	QStringList parts;
+	for (const QPair<int,int> &range : ABodyRanges)
+	{
+		const int start = qMax(AStart,range.first);
+		const int end = qMin(AEnd,range.second);
+		if (start >= end)
+			continue;
+
+		QTextCursor cursor(ADocument);
+		cursor.setPosition(start);
+		cursor.setPosition(end,QTextCursor::KeepAnchor);
+		const QString part = fragmentToCopyableText(cursor.selection());
+		if (!part.isEmpty())
+			parts.append(part);
+	}
+
+	if (parts.isEmpty())
+	{
+		// A selection which covers no message body (a status line, a date
+		// separator, a style without registered bounds) copies itself.
+		QTextCursor cursor(ADocument);
+		cursor.setPosition(AStart);
+		cursor.setPosition(AEnd,QTextCursor::KeepAnchor);
+		return fragmentToCopyableText(cursor.selection());
+	}
+	return parts.join(QChar::LineFeed);
 }
 
 QString TextManager::getElidedString(const QString &AString, Qt::TextElideMode AMode, int AMaxChars)

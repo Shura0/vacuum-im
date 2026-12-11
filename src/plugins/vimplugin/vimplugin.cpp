@@ -19,35 +19,30 @@
 #include <QUrl>
 
 #include <definitions/menuicons.h>
-#include <definitions/messagemarks.h>
 #include <definitions/optionvalues.h>
 #include <definitions/recentitemproperties.h>
 #include <definitions/recentitemtypes.h>
 #include <definitions/shortcuts.h>
+#include <interfaces/imessagedocumentcontext.h>
 #include <utils/logger.h>
 #include <utils/options.h>
 #include <utils/jid.h>
 #include <utils/shortcuts.h>
 #include <utils/widgetmanager.h>
 
-// invisible zero-width chars used to bind the message body in the viewer
-// document: gives "message ranges" for vim motions (`{`/`}`) and for the
-// vim copy commands.  START is placed before the message text, END before
-// the marks slot (receipts/encryption/correction glyphs), so copying a range
-// never includes timestamps, sender/time cells or service marks.
-#define VIM_MESSAGE_START       SMS_MESSAGE_BODY_START
-#define VIM_MESSAGE_END         SMS_MESSAGE_BODY_END
+// the copyable body ranges of the viewer document come from the message
+// document context manager (IMessageDocumentContextManager): they give
+// "message ranges" for vim motions (`{`/`}`) and for the vim copy commands,
+// and keep the copies free of timestamps, sender cells and service marks.
+// The bounds are document metadata, not marker characters - the old U+FFF9
+// anchors painted as glyph boxes on Windows, where fonts miss the block.
+
 // block property that carries the sender name of the message
 #define VIM_SENDER_PROPERTY     (QTextFormat::UserProperty + 0x5649)
 // block property that carries the message direction (incoming/outgoing):
 // the sender name of an outgoing private message is the user's own name, so
 // the "interlocutor" copies need an incoming one
 #define VIM_DIRECTION_PROPERTY  (QTextFormat::UserProperty + 0x564A)
-
-static bool isVimMessageMarker(QChar AChar)
-{
-	return AChar==VIM_MESSAGE_START || AChar==VIM_MESSAGE_END;
-}
 
 // the style options carry the sender already HTML-escaped (see the message
 // handlers), but the clipboard and findUser() need the plain name
@@ -198,24 +193,6 @@ static QTextCursor linewiseCursor(QTextDocument *ADocument, int AAnchor, int AMo
 	cursor.setPosition(anchor.position());
 	cursor.setPosition(moving.position(), QTextCursor::KeepAnchor);
 	return cursor;
-}
-
-// vim cursor may land on the invisible message bounds markers, skip them
-// so the drawn block cursor covers a real (visible) character
-static QTextCursor normalizeCursor(QTextCursor ACursor)
-{
-	QTextDocument *document = ACursor.document();
-	while (document!=NULL && isVimMessageMarker(document->characterAt(ACursor.position()))
-		&& document->characterAt(ACursor.position()) != QChar(QChar::Null))
-	{
-		if (ACursor.position()+1 >= document->characterCount())
-		{
-			ACursor.movePosition(QTextCursor::Left);
-			break;
-		}
-		ACursor.movePosition(QTextCursor::Right);
-	}
-	return ACursor;
 }
 
 // splits a vim key notation into the chord sequence: multi-char tokens
@@ -733,20 +710,17 @@ void VimPlugin::onWindowContentAppended(const QString &AHtml, const IMessageStyl
 		if (viewer != NULL)
 		{
 			QTextDocument *document = viewer->document();
-			const QString plainText = document->toPlainText();
-			const int markerPos = plainText.lastIndexOf(VIM_MESSAGE_START);
+			// the body of the just appended message is the last registered range
+			const QList< QPair<int,int> > ranges = messageMarkerRanges(document);
+			const int markerPos = ranges.isEmpty() ? -1 : ranges.last().first;
 			if (markerPos >= 0)
 			{
 				// Consecutive messages use the NextContent template without a
 				// sender field; inherit the previous sender so :nick and :jid
 				// can still resolve the author of that message.
 				QString sender = AOptions.senderName;
-				if (sender.isEmpty())
-				{
-					const int previousPos = markerPos>0 ? plainText.lastIndexOf(VIM_MESSAGE_START,markerPos-1) : -1;
-					if (previousPos >= 0)
-						sender = document->findBlock(previousPos).blockFormat().property(VIM_SENDER_PROPERTY).toString();
-				}
+				if (sender.isEmpty() && ranges.count() > 1)
+					sender = document->findBlock(ranges.at(ranges.count()-2).first).blockFormat().property(VIM_SENDER_PROPERTY).toString();
 				QTextBlock block = document->findBlock(markerPos);
 				QTextBlockFormat format = block.blockFormat();
 				format.setProperty(VIM_SENDER_PROPERTY,sender);
@@ -982,7 +956,6 @@ static QTextCursor visibleCharacterCursor(QTextCursor ACursor, const QList<QPair
 	if (ACursor.hasSelection())
 		return ACursor;
 	QTextDocument *document = ACursor.document();
-	ACursor = normalizeCursor(ACursor);
 	if (!ARanges.isEmpty() && ACursor.position() >= ARanges.last().second)
 		ACursor.setPosition(ARanges.last().first);
 	while (ACursor.position() >= document->characterCount())
@@ -994,14 +967,14 @@ static QTextCursor visibleCharacterCursor(QTextCursor ACursor, const QList<QPair
 	while (ACursor.position() < document->characterCount())
 	{
 		const QChar ch = document->characterAt(ACursor.position());
-		// The message bounds markers are zero width, the paragraph separator ends
-		// a block and the object-replacement glyph covers a picture: none of them
-		// is a place to draw a visible block cursor, so the caret walks off them.
+		// The paragraph separator ends a block and the object-replacement glyph
+		// covers a picture: neither of them is a place to draw a visible block
+		// cursor, so the caret walks off them.
 		// A soft LineSeparator (U+2028, the blank lines a multi-line message body
 		// is folded into) is deliberately NOT excluded: it is the only character
 		// on a blank wrapped line, and walking left off it pulled the caret back to
 		// the previous line, so J/Down could never step over an empty line.
-		if (!isVimMessageMarker(ch) && ch != QChar::ParagraphSeparator
+		if (ch != QChar::ParagraphSeparator
 			&& ch != QChar::ObjectReplacementCharacter && ch != QChar(QChar::Null))
 			break;
 		if (ACursor.position() <= 0)
@@ -1883,7 +1856,6 @@ bool VimPlugin::executeAction(VimMode AMode, VimActionId AAction, int ACount)
 		&& !viewer->viewport()->rect().intersects(viewer->cursorRect(viewer->textCursor())))
 	{
 		QTextCursor cursor = viewer->cursorForPosition(QPoint(viewer->viewport()->width()/2, viewer->viewport()->height()/2));
-		cursor = normalizeCursor(cursor);
 		cursor.clearSelection();
 		viewer->setTextCursor(cursor);
 	}
@@ -2019,7 +1991,7 @@ bool VimPlugin::executeAction(VimMode AMode, VimActionId AAction, int ACount)
 				visual ? QTextCursor::KeepAnchor : QTextCursor::MoveAnchor);
 			if (visual && FVisualLine)
 				cursor = linewiseCursor(viewer->document(), cursor.anchor(), cursor.position());
-			viewer->setTextCursor(normalizeCursor(cursor));
+			viewer->setTextCursor(cursor);
 			viewer->ensureCursorVisible();
 			updateCursor(window, false);
 		}
@@ -2182,8 +2154,6 @@ bool VimPlugin::executeAction(VimMode AMode, VimActionId AAction, int ACount)
 					text = cursor.selectedText();
 					text.replace(QChar(0x2029), '\n');
 					text.replace(QChar(0x2028), '\n');
-					text.remove(VIM_MESSAGE_START);
-					text.remove(VIM_MESSAGE_END);
 				}
 				QApplication::clipboard()->setText(text);
 				setApplicationMode(NormalMode);
@@ -2200,30 +2170,15 @@ bool VimPlugin::executeAction(VimMode AMode, VimActionId AAction, int ACount)
 
 QList< QPair<int,int> > VimPlugin::messageMarkerRanges(QTextDocument *ADocument) const
 {
-	// [start,end) ranges of every message body bound by the Vim markers.
-	// The end marker is placed before the marks slot, so the ranges contain
+	// [start,end) ranges of every message body of the document. The style
+	// engine registers them as document metadata when it appends a message
+	// (the end bound sits before the marks slot), so the ranges contain
 	// neither the sender/time wrapper nor the service glyphs.
-	QList< QPair<int,int> > ranges;
-	QString text = ADocument->toPlainText();
-	int start = -1;
-	for (int pos=0; pos<text.size(); ++pos)
-	{
-		const QChar ch = text.at(pos);
-		if (ch == VIM_MESSAGE_START)
-		{
-			if (start >= 0)
-				ranges.append(qMakePair(start+1,pos));
-			start = pos;
-		}
-		else if (ch == VIM_MESSAGE_END && start >= 0)
-		{
-			ranges.append(qMakePair(start+1,pos));
-			start = -1;
-		}
-	}
-	if (start >= 0)
-		ranges.append(qMakePair(start+1,text.size()));
-	return ranges;
+	if (FMessageWidgets == NULL || ADocument == NULL)
+		return QList< QPair<int,int> >();
+	IMessageDocumentContextManager *manager =
+		qobject_cast<IMessageDocumentContextManager *>(FMessageWidgets->instance());
+	return manager != NULL ? manager->messageBodyRanges(ADocument) : QList< QPair<int,int> >();
 }
 
 // the message under APosition, or the nearest body (preferring the following
@@ -2257,8 +2212,6 @@ QString VimPlugin::messageCopyText(QTextDocument *ADocument, int AStart, int AEn
 	QString body = cursor.selectedText();
 	body.replace(QChar(0x2029), '\n');
 	body.replace(QChar(0x2028), '\n');
-	body.remove(VIM_MESSAGE_START);
-	body.remove(VIM_MESSAGE_END);
 
 	// Style marks can also be rendered as inline objects (emoji-like
 	// service glyphs).  They are outside of the body range, but strip
@@ -2268,8 +2221,7 @@ QString VimPlugin::messageCopyText(QTextDocument *ADocument, int AStart, int AEn
 	{
 		const ushort code = body.at(i).unicode();
 		if (code==0x200B || code==0x200C || code==0x200D
-			|| (code>=0x2060 && code<=0x206F)
-			|| code==0xFFF9 || code==0xFFFA)
+			|| (code>=0x2060 && code<=0x206F))
 			body.remove(i,1);
 	}
 
@@ -2448,8 +2400,6 @@ void VimPlugin::doCopyBlock(IMessageWindow *AWindow, bool AMessage)
 		cursor.movePosition(QTextCursor::EndOfLine, QTextCursor::KeepAnchor);
 		copyEnd = cursor.position();
 		text = cursor.selectedText();
-		text.remove(VIM_MESSAGE_START);
-		text.remove(VIM_MESSAGE_END);
 	}
 	if (!text.isEmpty())
 	{
@@ -2689,8 +2639,6 @@ void VimPlugin::doPasteClipboard()
 	// vim p: the text is inserted at the cursor (the insert mode entry puts
 	// it at the end of the input box) and the user continues in INSERT
 	QString text = QApplication::clipboard()->text();
-	text.remove(VIM_MESSAGE_START);
-	text.remove(VIM_MESSAGE_END);
 	text.replace(QChar(0x2029), '\n');
 	QTextCursor cursor = textEdit->textCursor();
 	cursor.movePosition(QTextCursor::End);
@@ -2713,8 +2661,6 @@ void VimPlugin::doPasteQuotation()
 	if (textEdit==NULL || window==NULL || !window->isActiveTabPage())
 		return;
 	QString text = QApplication::clipboard()->text();
-	text.remove(VIM_MESSAGE_START);
-	text.remove(VIM_MESSAGE_END);
 	text.replace(QChar(0x2029), '\n');
 	text.replace(QChar(0x2028), '\n');
 	text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
