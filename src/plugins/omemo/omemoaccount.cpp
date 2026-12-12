@@ -13,7 +13,6 @@
 #include <QDateTime>
 #include <QDir>
 #include <QDomDocument>
-#include <QElapsedTimer> // PERF-PROBE: remove after diagnosing the outgoing-message stall
 #include <QRandomGenerator>
 #include <QSet>
 #include <QTimer>
@@ -767,13 +766,8 @@ bool OmemoAccount::encryptMessage(const QString &ATargetJid, const QByteArray &A
 	LOG_STRM_INFO(FStreamJid,QString("OMEMO encrypt targets=%1").arg(targetInfo.join(QLatin1Char(','))));
 
 	OmemoEnvelope::Data data;
-	QElapsedTimer encryptTimer; // PERF-PROBE: remove after diagnosing the outgoing-message stall
-	encryptTimer.start();
-	if (!OmemoEnvelope::encrypt(FCrypto,targets,APlain,data,AError)) {
-		LOG_STRM_INFO(FStreamJid,QString("OMEMO encrypt FAILED in %1 ms").arg(encryptTimer.elapsed()));
+	if (!OmemoEnvelope::encrypt(FCrypto,targets,APlain,data,AError))
 		return false;
-	}
-	LOG_STRM_INFO(FStreamJid,QString("OMEMO envelope done in %1 ms (targets=%2)").arg(encryptTimer.elapsed()).arg(targets.count()));
 
 	QDomDocument document;
 	AEncrypted = OmemoEnvelope::toXml(document,data);
