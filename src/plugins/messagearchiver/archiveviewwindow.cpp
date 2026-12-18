@@ -17,6 +17,7 @@
 #include <definitions/resources.h>
 #include <definitions/optionvalues.h>
 #include <definitions/messagedataroles.h>
+#include <definitions/messagestoredefs.h>
 #include <utils/widgetmanager.h>
 #include <utils/pluginhelper.h>
 #include <utils/textmanager.h>
@@ -272,7 +273,7 @@ void ArchiveViewWindow::setAddresses(const QMultiMap<Jid,Jid> &AAddresses)
 		setWindowTitle(tr("Conversation History") + (!namesList.isEmpty() ? " - " + namesList.join(", ") : QString()));
 
 		FArchiveSearchEnabled = false;
-		IArchiveEngine *localEngine = FArchiver->findArchiveEngine(QUuid(FILEMESSAGEARCHIVE_UUID));
+		IArchiveEngine *localEngine = FArchiver->findArchiveEngine(localEngineId());
 		if (localEngine!=NULL && FArchiver->isArchiveEngineEnabled(localEngine->engineId()))
 		{
 			foreach(const Jid &streamJid, FAddresses.uniqueKeys())
@@ -1323,7 +1324,7 @@ void ArchiveViewWindow::onRemoveCollectionsByAction()
 			for (int i=0; i<headerStream.count() && i<headerWith.count() && i<headerStart.count() && i<headerEnd.count(); i++)
 			{
 				IArchiveRequest request;
-				request.engineId = QUuid(FILEMESSAGEARCHIVE_UUID);
+				request.engineId = localEngineId();
 				request.with = headerWith.at(i).toString();
 				request.start = headerStart.at(i).toDateTime();
 				request.end = headerEnd.at(i).toDateTime();
@@ -1537,8 +1538,10 @@ void ArchiveViewWindow::onHeadersRequestTimerTimeout()
 	{
 		IArchiveRequest request;
 		// The history view shows the local archive only, MAM sessions are
-		// merged into the chats by the message archiver instead.
-		request.engineId = QUuid(FILEMESSAGEARCHIVE_UUID);
+		// merged into the chats by the message archiver instead. The local
+		// backend is exclusive: the SQL store by default, the file archive
+		// while the store is switched off on the options page.
+		request.engineId = localEngineId();
 		if (FHistoryTime > 0)
 		{
 			request.end = QDate::currentDate().addMonths(HistoryTime[FHistoryTime-1]).startOfDay();
@@ -1585,7 +1588,7 @@ void ArchiveViewWindow::onHeadersLoadMoreLinkClicked()
 void ArchiveViewWindow::onCollectionsRequestTimerTimeout()
 {
 	QList<ArchiveHeader> headers = itemsHeaders(selectedItems());
-	std::sort(headers.begin(), headers.end());
+	std::stable_sort(headers.begin(), headers.end());
 
 	if (FSelectedHeaders != headers)
 	{
@@ -1726,6 +1729,22 @@ void ArchiveViewWindow::onRosterActiveChanged(IRoster *ARoster, bool AActive)
 		else
 			close();
 	}
+}
+
+QUuid ArchiveViewWindow::localEngineId() const
+{
+	// The local backend is exclusive: the SQL store by default, the file
+	// archive while the store is switched off on the History options page.
+	// The capability check honors the exclusivity, a dormant backend reports
+	// no capabilities at all.
+	const Jid streamJid = FAddresses.uniqueKeys().isEmpty() ? Jid() : FAddresses.uniqueKeys().first();
+	IArchiveEngine *engine = FArchiver->findArchiveEngine(QUuid(SQLMESSAGESTORE_UUID));
+	if (engine!=NULL && streamJid.isValid() && engine->isCapable(streamJid,IArchiveEngine::ArchiveManagement))
+		return engine->engineId();
+	engine = FArchiver->findArchiveEngine(QUuid(FILEMESSAGEARCHIVE_UUID));
+	if (engine!=NULL && streamJid.isValid() && engine->isCapable(streamJid,IArchiveEngine::ArchiveManagement))
+		return engine->engineId();
+	return QUuid();
 }
 
 void ArchiveViewWindow::onRosterStreamJidChanged(IRoster *ARoster, const Jid &ABefore)

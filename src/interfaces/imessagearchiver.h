@@ -94,7 +94,13 @@ struct IArchiveHeader
 	quint32 version;
 	QUuid engineId;
 	bool operator<(const IArchiveHeader &AOther) const {
-		return start==AOther.start ? with<AOther.with : start<AOther.start;
+		if (start!=AOther.start)
+			return start<AOther.start;
+		if (with!=AOther.with)
+			return with<AOther.with;
+		if (threadId!=AOther.threadId)
+			return threadId<AOther.threadId;
+		return engineId.toString()<AOther.engineId.toString();
 	}
 	bool operator==(const IArchiveHeader &AOther) const {
 		return with==AOther.with && start==AOther.start;
@@ -129,27 +135,6 @@ struct IArchiveCollection
 	bool operator==(const IArchiveCollection &AOther) const {
 		return header==AOther.header;
 	}
-};
-
-struct IArchiveModification
-{
-	enum ModifyAction {
-		Changed,
-		Removed
-	};
-	ModifyAction action;
-	IArchiveHeader header;
-};
-
-struct IArchiveModifications
-{
-	IArchiveModifications() {
-		isValid = false;
-	}
-	bool isValid;
-	QString next;
-	QDateTime start;
-	QList<IArchiveModification> items;
 };
 
 struct IArchiveRequest
@@ -188,9 +173,7 @@ public:
 	enum Capability {
 		DirectArchiving     = 0x0001,
 		ManualArchiving     = 0x0002,
-		AutomaticArchiving  = 0x0004,
 		ArchiveManagement   = 0x0008,
-		ArchiveReplication  = 0x0010,
 		FullTextSearch      = 0x0020
 	};
 public:
@@ -211,8 +194,6 @@ public:
 	virtual QString loadHeaders(const Jid &AStreamJid, const IArchiveRequest &ARequest) =0;
 	virtual QString loadCollection(const Jid &AStreamJid, const IArchiveHeader &AHeader) =0;
 	virtual QString removeCollections(const Jid &AStreamJid, const IArchiveRequest &ARequest) =0;
-	//Archive Replication
-	virtual QString loadModifications(const Jid &AStreamJid, const QDateTime &AStart, int ACount, const QString &ANextRef) =0;
 protected:
 	virtual void capabilitiesChanged(const Jid &AStreamJid) =0;
 	virtual void requestFailed(const QString &AId, const XmppError &AError) =0;
@@ -220,7 +201,6 @@ protected:
 	virtual void collectionSaved(const QString &AId, const IArchiveCollection &ACollection) =0;
 	virtual void collectionLoaded(const QString &AId, const IArchiveCollection &ACollection) =0;
 	virtual void collectionsRemoved(const QString &AId, const IArchiveRequest &ARequest) =0;
-	virtual void modificationsLoaded(const QString &AId, const IArchiveModifications &AModifications) =0;
 };
 
 class IMessageArchiver
@@ -229,20 +209,15 @@ public:
 	virtual QObject *instance() =0;
 	virtual bool isReady(const Jid &AStreamJid) const =0;
 	virtual QString archiveDirPath(const Jid &AStreamJid = Jid::null) const =0;
-	virtual bool isSupported(const Jid &AStreamJid, const QString &AFeatureNS) const =0;
 	virtual QWidget *showArchiveWindow(const QMultiMap<Jid,Jid> &AAddresses) =0;
 	//Archive Preferences
-	virtual QString prefsNamespace(const Jid &AStreamJid) const =0;
-	virtual bool isArchivePrefsEnabled(const Jid &AStreamJid) const =0;
-	virtual bool isArchiveReplicationEnabled(const Jid &AStreamJid) const =0;
 	virtual bool isArchivingAllowed(const Jid &AStreamJid, const Jid &AItemJid, const QString &AThreadId) const =0;
 	virtual IArchiveStreamPrefs archivePrefs(const Jid &AStreamJid) const =0;
 	virtual IArchiveItemPrefs archiveItemPrefs(const Jid &AStreamJid, const Jid &AItemJid, const QString &AThreadId = QString()) const =0;
-	virtual bool isArchiveAutoSave(const Jid &AStreamJid) const =0;
-	virtual QString setArchiveAutoSave(const Jid &AStreamJid, bool AAuto, bool AGlobal=true) =0;
-	virtual QString setArchivePrefs(const Jid &AStreamJid, const IArchiveStreamPrefs &APrefs) =0;
-	virtual QString removeArchiveItemPrefs(const Jid &AStreamJid, const Jid &AItemJid) =0;
-	virtual QString removeArchiveSessionPrefs(const Jid &AStreamJid, const QString &AThreadId) =0;
+	//The single inbox of the local history: every delivery (live stanza,
+	// XEP-0280 carbon, server archive replay) enters the storage through this
+	// call, carrying its source so the row keeps its origin.
+	virtual bool submitMessage(const Jid &AStreamJid, const Message &AMessage, bool ADirectionIn, int ASource) =0;
 	//Direct Archiving
 	virtual bool saveMessage(const Jid &AStreamJid, const Jid &AItemJid, const Message &AMessage) =0;
 	virtual bool saveNote(const Jid &AStreamJid, const Jid &AItemJid, const QString &ANote, const QString &AThreadId = QString()) =0;
@@ -284,7 +259,7 @@ protected:
 };
 
 Q_DECLARE_INTERFACE(IArchiveHandler,"Vacuum.Plugin.IArchiveHandler/1.1");
-Q_DECLARE_INTERFACE(IArchiveEngine,"Vacuum.Plugin.IArchiveEngine/1.3");
-Q_DECLARE_INTERFACE(IMessageArchiver,"Vacuum.Plugin.IMessageArchiver/1.4");
+Q_DECLARE_INTERFACE(IArchiveEngine,"Vacuum.Plugin.IArchiveEngine/1.4");
+Q_DECLARE_INTERFACE(IMessageArchiver,"Vacuum.Plugin.IMessageArchiver/1.6");
 
 #endif // IMESSAGEARCHIVER_H

@@ -48,7 +48,6 @@ public:
 	virtual QString loadHeaders(const Jid &AStreamJid, const IArchiveRequest &ARequest);
 	virtual QString loadCollection(const Jid &AStreamJid, const IArchiveHeader &AHeader);
 	virtual QString removeCollections(const Jid &AStreamJid, const IArchiveRequest &ARequest);
-	virtual QString loadModifications(const Jid &AStreamJid, const QDateTime &AStart, int ACount, const QString &ANextRef);
 	//IFileMessageArchive
 	virtual QString fileArchiveRootPath() const;
 	virtual QString fileArchivePath(const Jid &AStreamJid) const;
@@ -69,7 +68,6 @@ public:
 	virtual QString databaseProperty(const Jid &AStreamJid, const QString &AProperty) const;
 	virtual bool setDatabaseProperty(const Jid &AStreamJid, const QString &AProperty, const QString &AValue);
 	virtual QList<IArchiveHeader> loadDatabaseHeaders(const Jid &AStreamJid, const IArchiveRequest &ARequest) const;
-	virtual IArchiveModifications loadDatabaseModifications(const Jid &AStreamJid, const QDateTime &AStart, int ACount, const QString &ANextRef) const;
 signals:
 	//IArchiveEngine
 	void capabilitiesChanged(const Jid &AStreamJid);
@@ -78,14 +76,11 @@ signals:
 	void collectionSaved(const QString &AId, const IArchiveCollection &ACollection);
 	void collectionLoaded(const QString &AId, const IArchiveCollection &ACollection);
 	void collectionsRemoved(const QString &AId, const IArchiveRequest &ARequest);
-	void modificationsLoaded(const QString &AId, const IArchiveModifications &AModifications);
 	//IFileMessageArchive
 	void databaseOpened(const Jid &AStreamJid);
 	void databaseAboutToClose(const Jid &AStreamJid);
 	void databaseClosed(const Jid &AStreamJid);
 	void databasePropertyChanged(const Jid &AStreamJid, const QString &AProperty);
-	void fileCollectionChanged(const Jid &AStreamJid, const IArchiveHeader &AHeader);
-	void fileCollectionRemoved(const Jid &AStreamJid, const IArchiveHeader &AHeader);
 protected:
 	void loadGatewayTypes();
 	Jid gatewayJid(const Jid &AJid) const;
@@ -94,7 +89,8 @@ protected:
 	IArchiveHeader makeHeader(const Jid &AItemJid, const Message &AMessage) const;
 	bool checkRequestHeader(const IArchiveHeader &AHeader, const IArchiveRequest &ARequest) const;
 	bool checkRequestFile(const QString &AFileName, const IArchiveRequest &ARequest, IArchiveHeader *AHeader=NULL) const;
-	bool saveModification(const Jid &AStreamJid, const IArchiveHeader &AHeader, IArchiveModification::ModifyAction AAction);
+	// Keeps the headers index in filearchive.db in sync with the XML files.
+	bool updateDatabaseHeaders(const Jid &AStreamJid, const IArchiveHeader &AHeader, bool ARemove);
 protected:
 	FileWriter *findFileWriter(const Jid &AStreamJid, const IArchiveHeader &AHeader) const;
 	FileWriter *findFileWriter(const Jid &AStreamJid, const Jid &AWith, const QString &AThreadId) const;
@@ -110,9 +106,13 @@ protected slots:
 protected slots:
 	void onOptionsOpened();
 	void onOptionsClosed();
+	void onOptionsChanged(const OptionsNode &ANode);
 	void onAccountActiveChanged(IAccount *AAccount, bool AActive);
 	void onDiscoInfoReceived(const IDiscoInfo &AInfo);
 private:
+	// True when the file archive is the active local backend: the SQL store
+	// (the default) is switched off on the History options page.
+	bool fileBackendActive() const;
 	IPluginManager *FPluginManager;
 	IMessageArchiver *FArchiver;
 	IServiceDiscovery *FDiscovery;

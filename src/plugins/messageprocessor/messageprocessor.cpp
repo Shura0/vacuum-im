@@ -224,12 +224,13 @@ void MessageProcessor::removeActiveStream(const Jid &AStreamJid)
 	if (FStanzaProcessor && FActiveStreams.contains(AStreamJid))
 	{
 		FStanzaProcessor->removeStanzaHandle(FActiveStreams.take(AStreamJid));
-		foreach(int notifyId, FNotifyId2MessageId.keys())
-		{
-			INotification notify = FNotifications->notificationById(notifyId);
-			if (AStreamJid == notify.data.value(NDR_STREAM_JID).toString())
-				removeMessageNotify(FNotifyId2MessageId.value(notifyId));
-		}
+		if (FNotifications)
+			foreach(int notifyId, FNotifyId2MessageId.keys())
+			{
+				INotification notify = FNotifications->notificationById(notifyId);
+				if (AStreamJid == notify.data.value(NDR_STREAM_JID).toString())
+					removeMessageNotify(FNotifyId2MessageId.value(notifyId));
+			}
 		emit activeStreamRemoved(AStreamJid);
 	}
 }
@@ -328,7 +329,8 @@ void MessageProcessor::removeMessageNotify(int AMessageId)
 		FNotifiedMessages.remove(AMessageId);
 		FNotifyId2MessageId.remove(notifyId);
 		FHandlerForMessage.remove(AMessageId);
-		FNotifications->removeNotification(notifyId);
+		if (FNotifications)
+			FNotifications->removeNotification(notifyId);
 		emit messageNotifyRemoved(AMessageId);
 	}
 }

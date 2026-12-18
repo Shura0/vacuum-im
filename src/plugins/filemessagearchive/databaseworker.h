@@ -29,8 +29,7 @@ public:
 		LoadHeaders,
 		InsertHeaders,
 		UpdateHeaders,
-		RemoveHeaders,
-		LoadModifications
+		RemoveHeaders
 	};
 public:
 	DatabaseTask(const Jid &AStreamJid, Type AType);
@@ -150,21 +149,6 @@ protected:
 	void run();
 private:
 	QList<IArchiveHeader> FHeaders;
-};
-
-class DatabaseTaskLoadModifications :
-	public DatabaseTask
-{
-public:
-	DatabaseTaskLoadModifications(const Jid &AStreamJid, const QDateTime &AStart, int ACount, const QString &ANextRef);
-	IArchiveModifications modifications() const;
-protected:
-	void run();
-private:
-	int FCount;
-	QDateTime FStart;
-	QString FNextRef;
-	IArchiveModifications FModifications;
 };
 
 class DatabaseWorker :

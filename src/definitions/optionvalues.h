@@ -31,9 +31,6 @@
 #define OPV_ACCOUNT_IGNOREAUTOJOIN                      "accounts.account.ignore-autojoin"
 // Compress
 #define OPV_ACCOUNT_STREAMCOMPRESS                      "accounts.account.stream-compress"
-// MessageArchiver
-#define OPV_ACCOUNT_HISTORYREPLICATE                    "accounts.account.history-replicate"
-#define OPV_ACCOUNT_HISTORYDUPLICATE                    "accounts.account.history-duplicate"
 
 // Avatars
 #define OPV_AVATARS_SMALLSIZE                           "avatars.small-size"
@@ -172,8 +169,9 @@
 // MessageArchiver
 #define OPV_HISTORY_ENGINE_ITEM                         "history.engine"
 #define OPV_HISTORY_ENGINE_ENABLED                      "history.engine.enabled"
-#define OPV_HISTORY_ENGINE_REPLICATEAPPEND              "history.engine.replicate-append"
-#define OPV_HISTORY_ENGINE_REPLICATEREMOVE              "history.engine.replicate-remove"
+#define OPV_HISTORY_LOCALSTORE                          "history.local-store"
+#define OPV_HISTORY_LOCALFORMAT                         "history.local-format"
+#define OPV_HISTORY_RETENTION_DAYS                      "history.local-store-retention-days"
 #define OPV_HISTORY_ARCHIVEVIEW_FONTPOINTSIZE           "history.archiveview.font-point-size"
 // FileMessageArchive
 #define OPV_FILEARCHIVE_HOMEPATH                        "history.file-archive.home-path"
@@ -181,8 +179,6 @@
 #define OPV_FILEARCHIVE_COLLECTION_MINSIZE              "history.file-archive.collection.min-size"
 #define OPV_FILEARCHIVE_COLLECTION_MAXSIZE              "history.file-archive.collection.max-size"
 #define OPV_FILEARCHIVE_COLLECTION_CRITICALSIZE         "history.file-archive.collection.critical-size"
-// ServerMessageArchive
-#define OPV_SERVERARCHIVE_MAXUPLOADSIZE                 "history.server-archive.max-upload-size"
 
 // MessageStyleManager
 #define OPV_MESSAGESTYLE_ROOT                           "message-styles"

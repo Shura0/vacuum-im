@@ -33,16 +33,13 @@ public:
 	virtual QString databaseProperty(const Jid &AStreamJid, const QString &AParam) const =0;
 	virtual bool setDatabaseProperty(const Jid &AStreamJid, const QString &AParam, const QString &AValue) =0;
 	virtual QList<IArchiveHeader> loadDatabaseHeaders(const Jid &AStreamJid, const IArchiveRequest &ARequest) const =0;
-	virtual IArchiveModifications loadDatabaseModifications(const Jid &AStreamJid, const QDateTime &AStart, int ACount, const QString &ANextRef) const =0;
 protected:
 	virtual void databaseOpened(const Jid &AStreamJid) =0;
 	virtual void databaseAboutToClose(const Jid &AStreamJid) =0;
 	virtual void databaseClosed(const Jid &AStreamJid) =0;
 	virtual void databasePropertyChanged(const Jid &AStreamJid, const QString &AProperty) =0;
-	virtual void fileCollectionChanged(const Jid &AStreamJid, const IArchiveHeader &AHeader) =0;
-	virtual void fileCollectionRemoved(const Jid &AStreamJid, const IArchiveHeader &AHeader) =0;
 };
 
-Q_DECLARE_INTERFACE(IFileMessageArchive,"Vacuum.Plugin.IFileMessageArchive/1.3");
+Q_DECLARE_INTERFACE(IFileMessageArchive,"Vacuum.Plugin.IFileMessageArchive/1.5");
 
 #endif // IFILEMESSAGEARCHIVE_H

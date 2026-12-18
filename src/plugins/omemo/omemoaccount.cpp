@@ -3,6 +3,7 @@
 #include "omemodefinitions.h"
 #include "omemoenvelope.h"
 #include "omemostore.h"
+#include <interfaces/imessagestore.h>
 
 #include <definitions/namespaces.h>
 #include <definitions/optionvalues.h>
@@ -24,6 +25,7 @@ OmemoAccount::OmemoAccount(Omemo *APlugin, IAccount *AAccount,
 	FAccount(AAccount),
 	FStanzaProcessor(AStanzaProcessor),
 	FPepManager(APepManager),
+	FMessageStore(nullptr),
 	FStore(nullptr),
 	FCrypto(nullptr),
 	FPepHandler(-1),
@@ -631,37 +633,57 @@ void OmemoAccount::cacheMessage(const QString &AMessageId, const QByteArray &APl
 	data.messageCache.insert(AMessageId,APlain);
 	while (data.messageCache.size() > 6000)
 		data.messageCache.erase(data.messageCache.begin());
-	FStore->markDirty();
-	// The cached body is not security state (the ratchet sessions are
-	// persisted synchronously by the crypto), so its store write is coalesced:
-	// one message caches its id, the payload key and seven peer+time keys, and
-	// flushing on every one of them rewrote the whole encrypted store inside
-	// the send/display path. A losing flush only costs a later archive copy
-	// re-decryption attempt, never the message keys.
-	scheduleStoreFlush();
+	// The plaintext cache is not persisted anymore: the SQL message store
+	// keeps the decrypted bodies across restarts (cachedMessage reads it
+	// through), so the encrypted OMEMO store stays at its key-material size.
 }
 
-void OmemoAccount::scheduleStoreFlush()
+void OmemoAccount::setMessageStore(IMessageStore *AStore)
 {
-	if (FCacheFlushScheduled)
-		return;
-	FCacheFlushScheduled = true;
-	QTimer::singleShot(0,this,[this]() {
-		FCacheFlushScheduled = false;
-		if (FCrypto != nullptr)
-			FCrypto->flush();
-	});
+	FMessageStore = AStore;
 }
 
 bool OmemoAccount::cachedMessage(const QString &AMessageId, QByteArray &APlain) const
 {
-	if (FStore == nullptr || AMessageId.isEmpty())
+	APlain.clear();
+	if (AMessageId.isEmpty())
 		return false;
-	QHash<QString, QByteArray>::const_iterator it = FStore->data().messageCache.constFind(AMessageId);
-	if (it == FStore->data().messageCache.constEnd())
-		return false;
-	APlain = it.value();
-	return !APlain.isEmpty();
+	if (FStore != nullptr)
+	{
+		QHash<QString, QByteArray>::const_iterator it = FStore->data().messageCache.constFind(AMessageId);
+		if (it != FStore->data().messageCache.constEnd() && !it.value().isEmpty())
+		{
+			APlain = it.value();
+			return true;
+		}
+	}
+	// Read-through to the persistent store for the copies that arrive after a
+	// restart, before the session cache has seen the message. The keys carry a
+	// scheme: bare ids match the store identities (origin, archive, payload
+	// hash), "time:peer#secs" matches by the +-3 s stamp window.
+	if (FMessageStore != nullptr && FMessageStore->isReady())
+	{
+		IMessageStoreRecord record;
+		bool found = false;
+		if (AMessageId.startsWith(QLatin1String("time:")))
+		{
+			const QString rest = AMessageId.mid(5);
+			const int sep = rest.lastIndexOf(QLatin1Char('#'));
+			if (sep > 0)
+				found = FMessageStore->findMessageByTime(FStreamJid,Jid(rest.left(sep)),
+					rest.mid(sep+1).toLongLong(),record);
+		}
+		else if (AMessageId.startsWith(QLatin1String("payload:")))
+			found = FMessageStore->findMessage(FStreamJid,AMessageId.mid(8),record);
+		else
+			found = FMessageStore->findMessage(FStreamJid,AMessageId,record);
+		if (found)
+		{
+			APlain = record.body.toUtf8();
+			return !APlain.isEmpty();
+		}
+	}
+	return false;
 }
 
 bool OmemoAccount::ensureSelfSession(QString *AError)

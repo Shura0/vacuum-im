@@ -15,28 +15,14 @@
 #include <interfaces/ixmppstreammanager.h>
 #include <interfaces/istanzaprocessor.h>
 #include <interfaces/ioptionsmanager.h>
-#include <interfaces/iprivatestorage.h>
+#include <interfaces/idataforms.h>
 #include <interfaces/iaccountmanager.h>
 #include <interfaces/irostersview.h>
 #include <interfaces/imultiuserchat.h>
-#include <interfaces/iservicediscovery.h>
-#include <interfaces/idataforms.h>
-#include <interfaces/isessionnegotiation.h>
 #include <interfaces/irostermanager.h>
 #include <interfaces/iendtoendencryption.h>
 #include <interfaces/irecentcontacts.h>
-#include "chatwindowmenu.h"
 #include "archiveviewwindow.h"
-#include "archivereplicator.h"
-#include "archiveaccountoptionswidget.h"
-
-struct StanzaSession {
-	QString sessionId;
-	bool defaultPrefs;
-	QString saveMode;
-	QString requestId;
-	XmppStanzaError error;
-};
 
 struct RemoveRequest {
 	XmppError lastError;
@@ -113,12 +99,10 @@ class MessageArchiver :
 	public IPlugin,
 	public IMessageArchiver,
 	public IStanzaHandler,
-	public IStanzaRequestOwner,
-	public IOptionsDialogHolder,
-	public ISessionNegotiator
+	public IOptionsDialogHolder
 {
 	Q_OBJECT;
-	Q_INTERFACES(IPlugin IMessageArchiver IStanzaHandler IStanzaRequestOwner IOptionsDialogHolder ISessionNegotiator);
+	Q_INTERFACES(IPlugin IMessageArchiver IStanzaHandler IOptionsDialogHolder);
 	Q_PLUGIN_METADATA(IID "org.vacuum-im.plugins.MessageArchiver");
 public:
 	MessageArchiver();
@@ -133,33 +117,18 @@ public:
 	virtual bool startPlugin()  { return true; }
 	//IStanzaHandler
 	virtual bool stanzaReadWrite(int AHandlerId, const Jid &AStreamJid, Stanza &AStanza, bool &AAccept);
-	//IStanzaRequestOwner
-	virtual void stanzaRequestResult(const Jid &AStreamJid, const Stanza &AStanza);
 	//IOptionsHolder
 	virtual QMultiMap<int, IOptionsDialogWidget *> optionsDialogWidgets(const QString &ANodeId, QWidget *AParent);
-	//SessionNegotiator
-	virtual int sessionInit(const IStanzaSession &ASession, IDataForm &ARequest);
-	virtual int sessionAccept(const IStanzaSession &ASession, const IDataForm &ARequest, IDataForm &ASubmit);
-	virtual int sessionApply(const IStanzaSession &ASession);
-	virtual void sessionLocalize(const IStanzaSession &ASession, IDataForm &AForm);
 	//IMessageArchiver
 	virtual bool isReady(const Jid &AStreamJid) const;
 	virtual QString archiveDirPath(const Jid &AStreamJid = Jid::null) const;
-	virtual bool isSupported(const Jid &AStreamJid, const QString &AFeatureNS) const;
 	virtual QWidget *showArchiveWindow(const QMultiMap<Jid,Jid> &AAddresses);
   //Preferences
-	virtual QString prefsNamespace(const Jid &AStreamJid) const;
-	virtual bool isArchivePrefsEnabled(const Jid &AStreamJid) const;
-	virtual bool isArchiveReplicationEnabled(const Jid &AStreamJid) const;
 	virtual bool isArchivingAllowed(const Jid &AStreamJid, const Jid &AItemJid, const QString &AThreadId) const;
 	virtual IArchiveStreamPrefs archivePrefs(const Jid &AStreamJid) const;
 	virtual IArchiveItemPrefs archiveItemPrefs(const Jid &AStreamJid, const Jid &AItemJid, const QString &AThreadId = QString()) const;
-	virtual bool isArchiveAutoSave(const Jid &AStreamJid) const;
-	virtual QString setArchiveAutoSave(const Jid &AStreamJid, bool AAuto, bool AGlobal=true);
-	virtual QString setArchivePrefs(const Jid &AStreamJid, const IArchiveStreamPrefs &APrefs);
-	virtual QString removeArchiveItemPrefs(const Jid &AStreamJid, const Jid &AItemJid);
-	virtual QString removeArchiveSessionPrefs(const Jid &AStreamJid, const QString &AThreadId);
 	//Direct Archiving
+	virtual bool submitMessage(const Jid &AStreamJid, const Message &AMessage, bool ADirectionIn, int ASource);
 	virtual bool saveMessage(const Jid &AStreamJid, const Jid &AItemJid, const Message &AMessage);
 	virtual bool saveNote(const Jid &AStreamJid, const Jid &AItemJid, const QString &ANote, const QString &AThreadId = QString());
 	//Archive Management
@@ -200,16 +169,13 @@ signals:
 protected:
 	QString archiveFilePath(const Jid &AStreamJid, const QString &AFileName) const;
 protected:
-	QString loadServerPrefs(const Jid &AStreamJid);
-	QString loadStoragePrefs(const Jid &AStreamJid);
-	void applyArchivePrefs(const Jid &AStreamJid, const QDomElement &AElem);
-protected:
+	void openArchiveState(const Jid &AStreamJid);
 	void loadPendingMessages(const Jid &AStreamJid);
 	void savePendingMessages(const Jid &AStreamJid);
 	void processPendingMessages(const Jid &AStreamJid);
 	bool prepareMessage(const Jid &AStreamJid, Message &AMessage, bool ADirectionIn);
 	bool processMessage(const Jid &AStreamJid, const Message &AMessage, bool ADirectionIn, bool AForceSave = false);
-	bool saveMessageInternal(const Jid &AStreamJid, const Jid &AItemJid, const Message &AMessage, bool AForceSave);
+	bool saveMessageInternal(const Jid &AStreamJid, const Jid &AItemJid, const Message &AMessage, bool AForceSave, int ASource);
 protected:
 	IArchiveEngine *findEngineByCapability(const Jid &AStreamJid, quint32 ACapability) const;
 	QMultiMap<int, IArchiveEngine *> engineOrderByCapability(const Jid &AStreamJid, quint32 ACapability) const;
@@ -219,24 +185,8 @@ protected:
 	void processCollectionRequest(const QString &ALocalId, CollectionRequest &ARequest);
 	void processRemoveRequest(const QString &ALocalId, RemoveRequest &ARequest);
 protected:
-	bool hasStanzaSession(const Jid &AStreamJid, const Jid &AContactJid) const;
-	bool isOTRStanzaSession(const IStanzaSession &ASession) const;
-	bool isOTRStanzaSession(const Jid &AStreamJid, const Jid &AContactJid) const;
-	QDomDocument loadStanzaSessionsContexts(const Jid &AStreamJid) const;
-	void saveStanzaSessionContext(const Jid &AStreamJid, const Jid &AContactJid) const;
-	void restoreStanzaSessionContext(const Jid &AStreamJid, const QString &ASessionId = QString());
-	void removeStanzaSessionContext(const Jid &AStreamJid, const QString &ASessionId) const;
-	void startSuspendedStanzaSession(const Jid &AStreamJid, const QString &ARequestId);
-	void cancelSuspendedStanzaSession(const Jid &AStreamJid, const QString &ARequestId, const XmppStanzaError &AError);
-	void renegotiateStanzaSessions(const Jid &AStreamJid) const;
-protected:
-	void registerDiscoFeatures();
-	void openHistoryOptionsNode(const QUuid &AAccountId);
-	void closeHistoryOptionsNode(const QUuid &AAccountId);
-	bool isArchiveDuplicationEnabled(const Jid &AStreamJid) const;
 	bool isSelectionAccepted(const QList<IRosterIndex *> &ASelected) const;
 	Menu *createContextMenu(const QStringList &AStreams, const QStringList &AContacts, QWidget *AParent) const;
-	void notifyInChatWindow(const Jid &AStreamJid, const Jid &AContactJid, const QString &AMessage) const;
 private:
 	void saveCollectionMessages(const Jid &AStreamJid, const IArchiveCollection &ACollection, QMap<Jid,QSet<QString> > *AKnownIds = NULL, bool AForceSave = false);
 	void trySyncServerArchive(const Jid &AStreamJid);
@@ -260,26 +210,14 @@ protected slots:
 	void onSelfHeadersLoaded(const QString &AId, const QList<IArchiveHeader> &AHeaders);
 	void onSelfCollectionLoaded(const QString &AId, const IArchiveCollection &ACollection);
 protected slots:
-	void onAccountInserted(IAccount *AAccount);
-	void onAccountRemoved(IAccount *AAccount);
 	void onXmppStreamOpened(IXmppStream *AXmppStream);
 	void onXmppStreamClosed(IXmppStream *AXmppStream);
-	void onXmppStreamAboutToClose(IXmppStream *AXmppStream);
-	void onPrivateDataLoadedSaved(const QString &AId, const Jid &AStreamJid, const QDomElement &AElement);
-	void onPrivateDataChanged(const Jid &AStreamJid, const QString &ATagName, const QString &ANamespace);
 	void onShortcutActivated(const QString &AId, QWidget *AWidget);
 	void onRostersViewIndexMultiSelection(const QList<IRosterIndex *> &ASelected, bool &AAccepted);
 	void onRostersViewIndexContextMenu(const QList<IRosterIndex *> &AIndexes, quint32 ALabelId, Menu *AMenu);
 	void onMultiUserContextMenu(IMultiUserChatWindow *AWindow, IMultiUser *AUser, Menu *AMenu);
-	void onSetItemPrefsByAction(bool);
-	void onSetAutoArchivingByAction(bool);
-	void onRemoveItemPrefsByAction(bool);
 	void onShowArchiveWindowByAction(bool);
 	void onShowArchiveWindowByToolBarAction(bool);
-	void onShowHistoryOptionsDialogByAction(bool);
-	void onDiscoveryInfoReceived(const IDiscoInfo &AInfo);
-	void onStanzaSessionActivated(const IStanzaSession &ASession);
-	void onStanzaSessionTerminated(const IStanzaSession &ASession);
 	void onToolBarWidgetCreated(IMessageToolBarWidget *AWidget);
 	void onOptionsChanged(const OptionsNode &ANode);
 private:
@@ -287,27 +225,16 @@ private:
 	IXmppStreamManager *FXmppStreamManager;
 	IStanzaProcessor *FStanzaProcessor;
 	IOptionsManager *FOptionsManager;
-	IPrivateStorage *FPrivateStorage;
 	IAccountManager *FAccountManager;
-	IRostersViewPlugin *FRostersViewPlugin;
-	IServiceDiscovery *FDiscovery;
 	IDataForms *FDataForms;
+	IRostersViewPlugin *FRostersViewPlugin;
 	IMessageWidgets *FMessageWidgets;
-	ISessionNegotiation *FSessionNegotiation;
 	IMultiUserChatManager *FMultiChatManager;
 	IEndToEndEncryption *FEndToEndEncryption;
 	IRecentContacts *FRecentContacts;
 private:
-	QMap<Jid,int> FSHIPrefs;
 	QMap<Jid,int> FSHIMessageIn;
 	QMap<Jid,int> FSHIMessageOut;
-	QMap<Jid,int> FSHIMessageBlocks;
-private:
-	QMap<QString,Jid> FPrefsSaveRequests;
-	QMap<QString,Jid> FPrefsLoadRequests;
-	QMap<QString,bool> FPrefsAutoRequests;
-	QMap<QString,Jid> FPrefsRemoveItemRequests;
-	QMap<QString,QString> FPrefsRemoveSessionRequests;
 private:
 	QHash<QString,QString> FRequestId2LocalId;
 	QMap<QString,RemoveRequest> FRemoveRequests;
@@ -316,16 +243,13 @@ private:
 	QMap<QString,MessagesRequest> FMesssagesRequests;
 private:
 	mutable QString FArchiveDirPath;
-	QList<Jid> FInStoragePrefs;
-	QMap<Jid,QString> FNamespaces;
-	QMap<Jid,QList<QString> > FFeatures;
+	// The per-stream archiving state: opened when the stream opens, closed when
+	// it closes. The prefs protocol of XEP-0136 is gone, so the defaults below
+	// are the only values the stream prefs ever have; they only keep the
+	// IArchiveItemPrefs resolution used by the local file archive working.
 	QMap<Jid,IArchiveStreamPrefs> FArchivePrefs;
 	QMap<Jid,QList< QPair<Message,bool> > > FPendingMessages;
 private:
-	QMap<QString,QString> FRestoreRequests;
-	QMap<Jid,QMap<Jid,StanzaSession> > FSessions;
-private:
-	QMap<Jid, ArchiveReplicator *> FReplicators;
 	QMap<QUuid,IArchiveEngine *> FArchiveEngines;
 	QMultiMap<int,IArchiveHandler *> FArchiveHandlers;
 private:

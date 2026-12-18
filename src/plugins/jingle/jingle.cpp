@@ -587,14 +587,12 @@ void Jingle::reportCallEvent(const Jid &AStreamJid, const Jid &AContactJid, cons
 			saved = FMessageArchiver->saveNote(streamJid, contactJid, AText);
 		if (!saved && allowed)
 		{
-			//The archiver refuses direct saves when the server keeps the messages
-			//itself (MAM) and local duplication is off, which is a rule about
+			//The archiver declined a direct save, which is a rule about
 			//messages: a call note has no server-side copy, so it goes straight
 			//into the local archive that renders notes back into the chat. The
 			//per-contact archiving preference is still respected above.
-			LOG_STRM_INFO(streamJid, QString("Call event: archiver declined (ready=%1 autoSave=%2), writing to the local archive engine").
-				arg(FMessageArchiver->isReady(streamJid)).
-				arg(FMessageArchiver->isArchiveAutoSave(streamJid)));
+			LOG_STRM_INFO(streamJid, QString("Call event: archiver declined (ready=%1), writing to the local archive engine").
+				arg(FMessageArchiver->isReady(streamJid)));
 			foreach(IArchiveEngine *engine, FMessageArchiver->archiveEngines())
 			{
 				if (engine->isCapable(streamJid, IArchiveEngine::DirectArchiving))

@@ -1,5 +1,6 @@
 #include "presence.h"
 
+#include <definitions/internalerrors.h>
 #include <definitions/namespaces.h>
 #include <definitions/stanzahandlerorders.h>
 #include <utils/datetime.h>
@@ -413,7 +414,16 @@ void Presence::clearPresenceItems()
 
 void Presence::onXmppStreamError(const XmppError &AError)
 {
-	setPresence(IPresence::Error,AError.errorMessage(),0);
+	// IERR_XMPPSTREAM_DESTROYED is emitted only by an intentional abort():
+	// account deactivation (including profile close on shutdown) and the
+	// stream destructor. It is not a connection failure - marking it as Error
+	// makes StatusChanger raise a bogus "Connection error" popup and schedule
+	// a useless auto-reconnect. An intentional disconnect is simply Offline;
+	// real failures still map to Error and keep their notification.
+	if (AError.isInternalError() && AError.condition()==IERR_XMPPSTREAM_DESTROYED)
+		setPresence(IPresence::Offline,QString(),0);
+	else
+		setPresence(IPresence::Error,AError.errorMessage(),0);
 }
 
 void Presence::onXmppStreamClosed()

@@ -16,6 +16,7 @@
 #include "omemocrypto.h"
 
 class Omemo;
+class IMessageStore;
 class OmemoStore;
 
 // Per-account OMEMO state: encrypted store, Signal sessions, PEP device list
@@ -93,6 +94,11 @@ public:
 
 	bool ensureSelfSession(QString *AError = nullptr);
 	void cacheMessage(const QString &AMessageId, const QByteArray &APlain);
+	// The SQL message store is consulted when the in-session cache misses:
+	// archive copies of OMEMO messages reloaded after a restart recover their
+	// plaintext from the persisted store rows instead of the (no longer
+	// persisted) plaintext cache of the encrypted store.
+	void setMessageStore(IMessageStore *AStore);
 	bool cachedMessage(const QString &AMessageId, QByteArray &APlain) const;
 	bool encryptMessage(const QString &ATargetJid, const QByteArray &APlain,
 		QDomElement &AEncrypted, QString *AError = nullptr);
@@ -148,20 +154,19 @@ private:
 	bool isOwnJid(const QString &AJid) const;
 
 private:
-	void scheduleStoreFlush(); // PERF: coalesced cache-write flush
 
 private:
 	Omemo *FPlugin;
 	IAccount *FAccount;
 	IStanzaProcessor *FStanzaProcessor;
 	IPEPManager *FPepManager;
+	IMessageStore *FMessageStore;
 	Jid FStreamJid;
 	QString FStorePath;
 	OmemoStore *FStore;
 	OmemoCrypto *FCrypto;
 	int FPepHandler;
 	bool FStarted;
-	bool FCacheFlushScheduled = false;
 
 	QHash<QString, QList<quint32> > FDeviceLists;
 	QHash<QString, qint64> FDeviceListTimes;

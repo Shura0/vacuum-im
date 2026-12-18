@@ -2,6 +2,8 @@
 
 #include <definitions/namespaces.h>
 #include <definitions/stanzahandlerorders.h>
+#include <definitions/messagesources.h>
+#include <interfaces/imessagearchiver.h>
 #include <utils/message.h>
 #include <utils/stanza.h>
 #include <utils/logger.h>
@@ -17,6 +19,7 @@ MessageCarbons::MessageCarbons()
 	FDiscovery = NULL;
 	FStanzaProcessor = NULL;
 	FMessageProcessor = NULL;
+	FMessageArchiver = NULL;
 }
 
 MessageCarbons::~MessageCarbons()
@@ -34,6 +37,7 @@ void MessageCarbons::pluginInfo(IPluginInfo *APluginInfo)
 	APluginInfo->dependences.append(QUuid(XMPPSTREAMS_UUID));
 	APluginInfo->dependences.append(QUuid(STANZAPROCESSOR_UUID));
 	APluginInfo->dependences.append(QUuid(SERVICEDISCOVERY_UUID));
+	APluginInfo->dependences.append(QUuid(MESSAGEARCHIVER_UUID));
 }
 
 bool MessageCarbons::initConnections(IPluginManager *APluginManager, int &AInitOrder)
@@ -70,6 +74,12 @@ bool MessageCarbons::initConnections(IPluginManager *APluginManager, int &AInitO
 		FMessageProcessor = qobject_cast<IMessageProcessor *>(plugin->instance());
 	}
 
+	plugin = APluginManager->pluginInterface("IMessageArchiver").value(0,NULL);
+	if (plugin)
+	{
+		FMessageArchiver = qobject_cast<IMessageArchiver *>(plugin->instance());
+	}
+
 	return FXmppStreamManager!=NULL && FStanzaProcessor!=NULL && FDiscovery!=NULL;
 }
 
@@ -98,6 +108,32 @@ bool MessageCarbons::stanzaReadWrite(int AHandleId, const Jid &AStreamJid, Stanz
 		if (!messageElem.isNull())
 		{
 			AAccept = true;
+			// XEP-0280 section 11: a forwarded copy MUST come from the user's
+			// own bare JID, otherwise it is an impersonation attempt (the
+			// CVE-2017-5589 class). A stanza without 'from' can only come from
+			// our own server, so it is safe to accept as well.
+			const Jid wrapperFrom = AStanza.fromJid();
+			if (wrapperFrom.isValid() && wrapperFrom.bare()!=AStreamJid.bare())
+			{
+				LOG_STRM_WARNING(AStreamJid,QString("Ignoring a message carbon from a foreign JID: %1").arg(AStanza.from()));
+				return true;   // hooked + accepted: consume the forged stanza
+			}
+			// The forwarded stanza must agree with the advertised direction:
+			// a sent copy originates from one of our JIDs, a received copy is
+			// addressed to one of them. Without this a forged <sent/> would be
+			// replayed as our own outgoing message - processMessage overwrites
+			// 'from' with our stream JID before it is shown and stored.
+			const Jid innerFrom(messageElem.attribute("from"));
+			const Jid innerTo(messageElem.attribute("to"));
+			const bool directionMatches = !sentElem.isNull()
+				? (innerFrom.isValid() && innerFrom.bare()==AStreamJid.bare())
+				: (innerTo.isValid() && innerTo.bare()==AStreamJid.bare());
+			if (!directionMatches)
+			{
+				LOG_STRM_WARNING(AStreamJid,QString("Ignoring a message carbon with a mismatched forwarded address: from=%1, to=%2")
+					.arg(messageElem.attribute("from")).arg(messageElem.attribute("to")));
+				return true;   // hooked + accepted: consume the forged stanza
+			}
 			Stanza stanza(messageElem);
 			Message message(stanza);
 			if (!sentElem.isNull())
@@ -108,6 +144,8 @@ bool MessageCarbons::stanzaReadWrite(int AHandleId, const Jid &AStreamJid, Stanz
 					if (FMessageProcessor->processMessage(AStreamJid,message,IMessageProcessor::DirectionOut))
 						FMessageProcessor->displayMessage(AStreamJid,message,IMessageProcessor::DirectionOut);
 				}
+				if (FMessageArchiver)
+					FMessageArchiver->submitMessage(AStreamJid,message,false,MESSAGE_SOURCE_CARBON);
 				emit messageSent(AStreamJid,message);
 			}
 			else if (!recvElem.isNull())
@@ -118,6 +156,8 @@ bool MessageCarbons::stanzaReadWrite(int AHandleId, const Jid &AStreamJid, Stanz
 					if (FMessageProcessor->processMessage(AStreamJid,message,IMessageProcessor::DirectionIn))
 						FMessageProcessor->displayMessage(AStreamJid,message,IMessageProcessor::DirectionIn);
 				}
+				if (FMessageArchiver)
+					FMessageArchiver->submitMessage(AStreamJid,message,true,MESSAGE_SOURCE_CARBON);
 				emit messageReceived(AStreamJid,message);
 			}
 		}

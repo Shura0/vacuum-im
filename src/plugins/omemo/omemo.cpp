@@ -201,6 +201,7 @@ Omemo::Omemo() :
 	FMessageProcessor(nullptr),
 	FMessageWidgets(nullptr),
 	FOptionsManager(nullptr),
+	FMessageStore(nullptr),
 	FAttachments(nullptr),
 	FMessageContextManager(nullptr),
 	FMediaConsumerActive(false),
@@ -294,6 +295,13 @@ bool Omemo::initConnections(IPluginManager *APluginManager, int &AInitOrder)
 	if (plugin != nullptr)
 		FOptionsManager = qobject_cast<IOptionsManager *>(plugin->instance());
 
+	// Optional: when the SQL message store plugin is disabled, plaintext
+	// recovery of replayed archive copies keeps working from the in-session
+	// cache and re-decryption, exactly as before the store existed.
+	plugin = APluginManager->pluginInterface(QStringLiteral("IMessageStore")).value(0,nullptr);
+	if (plugin != nullptr)
+		FMessageStore = qobject_cast<IMessageStore *>(plugin->instance());
+
 	// The plugins we unregister from at destruction may already be dead by then
 	// (shutdown order is not guaranteed), so drop the pointers as soon as the
 	// owning plugin object is destroyed.  ~Omemo() then becomes a no-op.
@@ -382,6 +390,7 @@ void Omemo::onAccountInserted(IAccount *AAccount)
 		return;
 
 	OmemoAccount *account = new OmemoAccount(this,AAccount,FStanzaProcessor,FPepManager);
+	account->setMessageStore(FMessageStore);
 	connect(account,SIGNAL(error(QString)),this,SLOT(onAccountError(QString)));
 	connect(account,&OmemoAccount::stateChanged,this,[this,account](const QString &AJid){
 		onAccountStateChanged(account,AJid);
@@ -1035,6 +1044,21 @@ bool Omemo::processInbound(const Jid &AStreamJid, Stanza &AStanza, QString *APla
 			? StatusBlocked : StatusEncrypted;
 		setMessageStatus(messageId,status);
 		markStanzaStatus(AStanza,status);
+		// The message store and the history re-read want the sender device after
+		// decryption has removed the envelope, so pin it to the status marker
+		// while the header is still at hand. The payload hash lets the SQL store
+		// match archive copies whose stanza ids were re-assigned by the server.
+		const quint32 senderDevice = encrypted.firstChildElement(QStringLiteral("header"))
+			.attribute(QStringLiteral("sid")).toUInt();
+		const QString payloadHash = omemoPayloadKey(encrypted);
+		QDomElement statusMarker = AStanza.firstElement(QStringLiteral("omemo"),QString::fromLatin1(OMEMO_NS_STATUS));
+		if (!statusMarker.isNull())
+		{
+			if (senderDevice != 0)
+				statusMarker.setAttribute(QStringLiteral("device"),QString::number(senderDevice));
+			if (!payloadHash.isEmpty())
+				statusMarker.setAttribute(QStringLiteral("payload"),payloadHash.mid(QByteArrayLiteral("payload:").size()));
+		}
 		LOG_STRM_DEBUG(AStreamJid,QString("OMEMO message decrypted, from=%1").arg(sender));
 		return true;
 	}

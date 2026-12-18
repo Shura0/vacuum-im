@@ -128,26 +128,6 @@ void FileTaskRemoveCollection::run()
 	}
 }
 
-// FileTaskLoadModifications
-FileTaskLoadModifications::FileTaskLoadModifications(IFileMessageArchive *AArchive, const Jid &AStreamJid, const QDateTime &AStart, int ACount, const QString &ANextRef) : FileTask(AArchive,AStreamJid,LoadModifications)
-{
-	FStart = AStart;
-	FCount = ACount;
-	FNextRef = ANextRef;
-}
-
-IArchiveModifications FileTaskLoadModifications::archiveModifications() const
-{
-	return FModifications;
-}
-
-void FileTaskLoadModifications::run()
-{
-	FModifications = FFileArchive->loadDatabaseModifications(FStreamJid,FStart,FCount,FNextRef);
-	if (!FModifications.isValid)
-		FError = XmppError(IERR_HISTORY_MODIFICATIONS_LOAD_ERROR);
-}
-
 // FileWorker
 FileWorker::FileWorker(QObject *AParent) : QThread(AParent)
 {

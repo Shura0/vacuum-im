@@ -17,8 +17,7 @@ public:
 		SaveCollection,
 		LoadHeaders,
 		LoadCollection,
-		RemoveCollections,
-		LoadModifications
+		RemoveCollections
 	};
 public:
 	FileTask(IFileMessageArchive *AArchive, const Jid &AStreamJid, Type AType);
@@ -88,21 +87,6 @@ protected:
 	void run();
 private:
 	IArchiveRequest FRequest;
-};
-
-class FileTaskLoadModifications :
-	public FileTask
-{
-public:
-	FileTaskLoadModifications(IFileMessageArchive *AArchive, const Jid &AStreamJid, const QDateTime &AStart, int ACount, const QString &ANextRef);
-	IArchiveModifications archiveModifications() const;
-protected:
-	void run();
-private:
-	int FCount;
-	QDateTime FStart;
-	QString FNextRef;
-	IArchiveModifications FModifications;
 };
 
 class FileWorker :

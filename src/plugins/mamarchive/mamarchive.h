@@ -89,7 +89,6 @@ public:
 	virtual QString loadHeaders(const Jid &AStreamJid, const IArchiveRequest &ARequest);
 	virtual QString loadCollection(const Jid &AStreamJid, const IArchiveHeader &AHeader);
 	virtual QString removeCollections(const Jid &AStreamJid, const IArchiveRequest &ARequest);
-	virtual QString loadModifications(const Jid &AStreamJid, const QDateTime &AStart, int ACount, const QString &ANextRef);
 signals:
 	//IArchiveEngine
 	void capabilitiesChanged(const Jid &AStreamJid);
@@ -98,7 +97,6 @@ signals:
 	void collectionSaved(const QString &AId, const IArchiveCollection &ACollection);
 	void collectionLoaded(const QString &AId, const IArchiveCollection &ACollection);
 	void collectionsRemoved(const QString &AId, const IArchiveRequest &ARequest);
-	void modificationsLoaded(const QString &AId, const IArchiveModifications &AModifications);
 protected slots:
 	void onXmppStreamOpened(IXmppStream *AXmppStream);
 	void onXmppStreamClosed(IXmppStream *AXmppStream);
@@ -110,7 +108,7 @@ protected:
 	void processQueryResult(const Jid &AStreamJid, const Stanza &AStanza);
 	void finishQuery(MamQueryRequest &ARequest, const XmppError &AError = XmppError());
 	void appendStanzaResult(const Jid &AStreamJid, const QDomElement &AResultElem);
-	Message resultToMessage(const Jid &AStreamJid, const QDomElement &AForwarded, const QDomElement &AMessageElem) const;
+	Message resultToMessage(const Jid &AStreamJid, const QDomElement &AResultElem, const QDomElement &AForwarded, const QDomElement &AMessageElem) const;
 	Jid messagePartner(const Jid &AStreamJid, const Message &AMessage) const;
 	QList<IArchiveHeader> groupHeaders(const Jid &AStreamJid, const QList<Message> &AMessages);
 	void cacheCollection(const Jid &AStreamJid, const IArchiveHeader &AHeader, const QList<Message> &AMessages, const QDateTime &AEnd);

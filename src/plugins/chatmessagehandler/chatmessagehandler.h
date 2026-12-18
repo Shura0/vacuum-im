@@ -12,6 +12,8 @@
 #include <interfaces/imessagewidgets.h>
 #include <interfaces/imessagestylemanager.h>
 #include <interfaces/imessagearchiver.h>
+#include <interfaces/imessagestore.h>
+#include <definitions/messagestoredefs.h>
 #include <interfaces/inotifications.h>
 #include <interfaces/ioptionsmanager.h>
 #include <interfaces/istatusicons.h>
@@ -88,6 +90,7 @@ protected:
 	IMessageChatWindow *showWindow(const Jid &AStreamJid, const Jid &AContactJid);
 	IMessageChatWindow *getWindow(const Jid &AStreamJid, const Jid &AContactJid);
 	IMessageChatWindow *findWindow(const Jid &AStreamJid, const Jid &AContactJid) const;
+	bool pinHistoryRequest(const Jid &AStreamJid, IArchiveRequest &ARequest) const;
 	void saveLastChatWindow(IMessageChatWindow *AWindow);
 	void clearLastChatWindow(const Jid &AStreamJid, const Jid &AContactJid, bool AIgnoreShutdown = false);
 	void updateWindow(IMessageChatWindow *AWindow);
@@ -149,6 +152,8 @@ private:
 	IRosterManager *FRosterManager;
 	IPresenceManager *FPresenceManager;
 	IMessageArchiver *FMessageArchiver;
+	IMessageStore *FMessageStore;
+	QUuid FMessageStoreEngineId;
 	IRostersView *FRostersView;
 	IMainWindowPlugin *FMainWindowPlugin;
 	IRostersModel *FRostersModel;
@@ -168,6 +173,10 @@ private:
 private:
 	QMap<QString, IMessageChatWindow *> FHistoryRequests;
 	QMap<QString, IMessageChatWindow *> FCatchUpRequests;
+	// Requests pinned to the SQL store: their answer is already ordered by
+	// (archive timestamp, row id), so it must not be re-sorted by timestamp.
+	QSet<QString> FPinnedHistoryRequests;
+	QSet<IMessageChatWindow *> FStoreOrderedHistories;
 	QMap<IMessageChatWindow *, QList<Message> > FPendingMessages;
 	QMap<IMessageChatWindow *, QList<WindowContent> > FPendingContent;
 	QMap<IMessageChatWindow *, IArchiveCollectionBody> FHistoryMessages;
