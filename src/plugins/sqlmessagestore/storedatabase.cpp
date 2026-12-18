@@ -618,7 +618,10 @@ QList<IMessageStoreRecord> StoreDatabase::loadMessagesRange(const Jid &AStreamJi
 		sql.append(" AND m.server_time>=:from");
 	if (ATo.isValid())
 		sql.append(" AND m.server_time<=:to");
-	sql.append(" ORDER BY m.server_time ASC, m.id ASC");
+	// The page direction must follow the request order like the LIKE fallback
+	// does: a capped descending request wants the newest maxItems matches, not
+	// the oldest ones. The outer pass below restores the canonical ascending.
+	sql.append(AOrder==Qt::AscendingOrder ? " ORDER BY m.server_time ASC, m.id ASC" : " ORDER BY m.server_time DESC, m.id DESC");
 	if (AMaxItems > 0)
 		sql.append(QString(" LIMIT %1").arg(AMaxItems));
 	sql.append(") ORDER BY server_time ASC, id ASC");

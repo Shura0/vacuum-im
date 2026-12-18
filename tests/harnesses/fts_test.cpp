@@ -60,11 +60,28 @@ int main(int argc, char **argv)
 	hits = db.loadMessagesRange(stream,peer,QDateTime(),QDateTime(),Qt::AscendingOrder,50,QStringLiteral("edited"));
 	CHECK(hits.count()==1,"visible edit is searchable");
 
+	// The page direction must follow the request order in the FTS path as it
+	// does in the LIKE fallback: a capped descending search returns the newest
+	// maxItems matches, the outer pass restores the canonical ascending.
+	QList<IMessageStoreRecord> more;
+	more << rec("g","привет три",2000)
+	     << rec("h","привет четыре",2001)
+	     << rec("i","привет пять",2002);
+	CHECK(db.insertMessagesBatch(more)==3,"more matching rows inserted");
+	// Visible 'привет' matches now: a(1000), b(1001), g(2000), h(2001), i(2002).
+	List newest = db.loadMessagesRange(stream,peer,QDateTime(),QDateTime(),Qt::DescendingOrder,2,QStringLiteral("привет"));
+	CHECK(newest.count()==2,"a capped descending FTS search returns one page");
+	CHECK(newest.first().stanzaId=="h" && newest.last().stanzaId=="i",
+		"a capped descending FTS search returns the newest matches in ascending output");
+	List oldest = db.loadMessagesRange(stream,peer,QDateTime(),QDateTime(),Qt::AscendingOrder,2,QStringLiteral("привет"));
+	CHECK(oldest.count()==2 && oldest.first().stanzaId=="a" && oldest.last().stanzaId=="b",
+		"a capped ascending FTS search still returns the oldest matches");
+
 	db.close();
 	StoreDatabase reopened;
 	CHECK(reopened.open(path),"reopen after v5 migration");
 	hits = reopened.loadMessagesRange(stream,peer,QDateTime(),QDateTime(),Qt::AscendingOrder,50,QStringLiteral("привет"));
-	CHECK(hits.count()==2,"search index survives reopen");
+	CHECK(hits.count()==5,"search index survives reopen");
 
 	printf(failed ? "\n%d CHECK(S) FAILED\n" : "\nALL CHECKS PASSED\n",failed);
 	return failed ? 1 : 0;

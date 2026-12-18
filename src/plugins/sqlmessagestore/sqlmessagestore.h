@@ -85,7 +85,7 @@ protected:
 	// an incoming and `from` for an outgoing message.
 	Jid streamFor(const Message &AMessage, bool ADirectionIn) const;
 	// A history read answered by loadHeaders, kept until loadCollection serves
-	// its only collection. Keyed by (with, start) which the archiver echoes back.
+	// its collection. Keyed by (with, start) which the archiver echoes back.
 	struct PendingRead {
 		Jid streamJid;
 		IArchiveRequest request;
@@ -111,7 +111,12 @@ private:
 	StoreWriter *FWriter;
 	QTimer FWriteTimer;
 	QList<IMessageStoreRecord> FPendingWrites;
-	QHash<QString, PendingRead> FPendingReads;
+	// One queue per group key: several windows may request the same
+	// conversation concurrently (a chat window and the Conversation History
+	// view). Every loadHeaders() queues its own copy of every day group and
+	// every loadCollection() dequeues exactly one, so a concurrent request can
+	// no longer take the other's entry and stall its history load.
+	QHash<QString, QList<PendingRead> > FPendingReads;
 };
 
 #endif // SQLMESSAGESTORE_H

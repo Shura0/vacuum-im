@@ -98,6 +98,8 @@ build_and_run store_writer "$S $W $H/store_writer_test.cpp" "$SH $WH" \
 build_and_run flush_timer "$SS $S $W $H/flush_timer_test.cpp" "$SSH $SH $WH" \
 	"$SQLINC" "Core Gui Widgets Xml Sql Network DBus"
 build_and_run fts "$S $H/fts_test.cpp" "$SH" "$SQLINC" "Core Sql Xml"
+build_and_run store_pending "$SS $S $W $H/store_pending_test.cpp" "$SSH $SH $WH" \
+	"$SQLINC" "Core Gui Widgets Xml Sql Network DBus"
 build_and_run oldest_row "$S $H/oldest_row_test.cpp" "$SH" "$SQLINC" "Core Sql Xml"
 build_and_run retention "$S $H/retention_test.cpp" "$SH" "$SQLINC" "Core Sql Xml"
 build_and_run store_paging "$SS $S $W $H/store_paging_test.cpp" "$SSH $SH $WH" \

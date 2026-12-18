@@ -287,9 +287,12 @@ QString SqlMessageStore::loadHeaders(const Jid &AStreamJid, const IArchiveReques
 	pending.request = ARequest;
 
 	// A header whose collection is never requested (another engine filled the
-	// request first) would strand its pending entry; reads are rare, so a
-	// generous bounded cache with a blunt reset is enough.
-	if (FPendingReads.size() > 500)
+	// request first) would strand its queued copy; reads are rare, so a
+	// generous bounded total with a blunt reset is enough.
+	int strandedEntries = 0;
+	for (QHash<QString,QList<PendingRead> >::const_iterator it=FPendingReads.constBegin(); it!=FPendingReads.constEnd(); ++it)
+		strandedEntries += it.value().count();
+	if (strandedEntries > 500)
 		FPendingReads.clear();
 
 	const QDateTime to = ARequest.end.isValid() ? ARequest.end : QDateTime::currentDateTime();
@@ -361,8 +364,11 @@ QString SqlMessageStore::loadHeaders(const Jid &AStreamJid, const IArchiveReques
 		else
 			group.collection.body.messages.append(recordToMessage(record));
 	}
+	// Every request queues its own copy of each day group under the group key:
+	// a second window asking for the same conversation concurrently must not
+	// overwrite this one's pending entries (see loadCollection).
 	for (PendingRead &group : groups)
-		FPendingReads.insert(pendingKey(AStreamJid,group.collection.header),group);
+		FPendingReads[pendingKey(AStreamJid,group.collection.header)].append(group);
 	QTimer::singleShot(0,this,[this,id,headers]() {
 		emit headersLoaded(id,headers);
 	});
@@ -377,9 +383,15 @@ QString SqlMessageStore::loadCollection(const Jid &AStreamJid, const IArchiveHea
 
 	const QString id = QUuid::createUuid().toString();
 	QTimer::singleShot(0,this,[this,id,key]() {
-		if (FPendingReads.contains(key))
+		// Dequeue exactly one queued copy: the requests that asked for this
+		// group each have their own, so a concurrent window always gets its
+		// collectionLoaded() and cannot stall on a taken entry.
+		QHash<QString,QList<PendingRead> >::iterator it = FPendingReads.find(key);
+		if (it != FPendingReads.end() && !it.value().isEmpty())
 		{
-			const PendingRead pending = FPendingReads.take(key);
+			const PendingRead pending = it.value().takeFirst();
+			if (it.value().isEmpty())
+				FPendingReads.erase(it);
 			emit collectionLoaded(id,pending.collection);
 		}
 	});
