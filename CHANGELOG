@@ -1,5 +1,8 @@
 LEGEND
 ------
+  [-] OMEMO plaintext recovery could still cross contacts within one session: the in-memory plaintext cache was keyed by the bare stanza id, so two contacts reusing an id overwrote each other's entry and the recovery read the wrong body before the contact-scoped store lookup ever ran. The in-memory tier now derives its key through the same contact scope ("cid:peer#id", shared derivation in omemocachekey.h), a stanza id crafted to look like another contact's "time:" key can no longer read that entry, and the legacy store-file migration loads only the self-scoped keys
+  [-] MUC and MUC private-chat history: the archiver now emits one ascending body, but the window still read the first row as the newest - history rendered newest-first and the next scroll-back started from the newest message, so older history was unreachable. The render plan now walks the ascending body oldest-first and uses its first row as the lower bound
+  [-] OMEMO plaintext recovery could show another contact's decrypted body: a bare stanza id was looked up account-wide, while stanza ids are unique only per (account, contact). IMessageStore/1.7 adds a contact-scoped findMessage() and the decryption path passes the peer JID
   [*] Offscreen regression harnesses moved into tests/ with a run.sh build-and-run script
   [*] AGENTS.md and README document the exclusive local backend, single-inbox convention, identity/ordering rules and the SQL-vs-XML choice
   [*] Optional store retention: "Keep local history for" prunes old rows and coverage ranges and compacts the database (0 keeps everything); WAL is checkpointed on exit

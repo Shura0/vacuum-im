@@ -785,17 +785,29 @@ IMessageStoreRecord StoreDatabase::recordFromQuery(const QSqlQuery &AQuery)
 
 IMessageStoreRecord StoreDatabase::findMessage(const Jid &AStreamJid, const QString &AId)
 {
+	return findMessage(AStreamJid,Jid::null,AId);
+}
+
+IMessageStoreRecord StoreDatabase::findMessage(const Jid &AStreamJid, const Jid &AContactJid, const QString &AId)
+{
 	if (!FReady || !AStreamJid.isValid() || AId.isEmpty())
 		return IMessageStoreRecord();
 
 	// Every identity of the message matches: the origin id, the archive id and
 	// the OMEMO payload hash; each has its own (account,*) index. The newest
-	// match wins.
-	QSqlQuery query(database());
-	query.prepare("SELECT * FROM message WHERE account=:account AND is_note=0"
-		" AND (stanza_id=:id OR server_id=:id OR payload_key=:id)"
+	// match wins. A contact scope is mandatory for bare ids: stanza_id is only
+	// unique per (account, contact), so without it an OMEMO recovery could read
+	// the plaintext of a different conversation.
+	QString sql = "SELECT * FROM message WHERE account=:account AND is_note=0";
+	if (AContactJid.isValid())
+		sql.append(" AND contact=:contact");
+	sql.append(" AND (stanza_id=:id OR server_id=:id OR payload_key=:id)"
 		" ORDER BY id DESC LIMIT 1");
+	QSqlQuery query(database());
+	query.prepare(sql);
 	query.bindValue(":account",AStreamJid.bare());
+	if (AContactJid.isValid())
+		query.bindValue(":contact",AContactJid.bare());
 	query.bindValue(":id",AId);
 	if (!query.exec() || !query.next())
 		return IMessageStoreRecord();

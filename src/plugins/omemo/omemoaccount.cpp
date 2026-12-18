@@ -2,6 +2,7 @@
 
 #include "omemodefinitions.h"
 #include "omemoenvelope.h"
+#include "omemocachekey.h"
 #include "omemostore.h"
 #include <interfaces/imessagestore.h>
 
@@ -625,12 +626,19 @@ bool OmemoAccount::ensureSessions(const QString &AJid)
 	return ready;
 }
 
-void OmemoAccount::cacheMessage(const QString &AMessageId, const QByteArray &APlain)
+void OmemoAccount::cacheMessage(const QString &AMessageId, const QByteArray &APlain, const Jid &AContactJid)
 {
 	if (FStore == nullptr || AMessageId.isEmpty() || APlain.isEmpty())
 		return;
+	// omemoCacheKey() derives the contact-scoped key of the entry. A bare id
+	// without a peer yields no key and is not cached at all: nobody could read
+	// it back scoped, and an unscoped entry is exactly the cross-contact leak
+	// the scoping exists to prevent.
+	const QString key = omemoCacheKey(AMessageId,AContactJid);
+	if (key.isEmpty())
+		return;
 	OmemoStore::Data &data = FStore->data();
-	data.messageCache.insert(AMessageId,APlain);
+	data.messageCache.insert(key,APlain);
 	while (data.messageCache.size() > 6000)
 		data.messageCache.erase(data.messageCache.begin());
 	// The plaintext cache is not persisted anymore: the SQL message store
@@ -643,18 +651,27 @@ void OmemoAccount::setMessageStore(IMessageStore *AStore)
 	FMessageStore = AStore;
 }
 
-bool OmemoAccount::cachedMessage(const QString &AMessageId, QByteArray &APlain) const
+bool OmemoAccount::cachedMessage(const QString &AMessageId, QByteArray &APlain, const Jid &AContactJid) const
 {
 	APlain.clear();
 	if (AMessageId.isEmpty())
 		return false;
 	if (FStore != nullptr)
 	{
-		QHash<QString, QByteArray>::const_iterator it = FStore->data().messageCache.constFind(AMessageId);
-		if (it != FStore->data().messageCache.constEnd() && !it.value().isEmpty())
+		// The in-memory tier honours the same contact scope as the store
+		// read-through below: a bare id is only looked up under its
+		// "cid:peer#id" key, so one conversation can never recover another's
+		// cached plaintext. A bare id without a peer skips this tier and keeps
+		// the account-wide store fallback.
+		const QString key = omemoCacheKey(AMessageId,AContactJid);
+		if (!key.isEmpty())
 		{
-			APlain = it.value();
-			return true;
+			QHash<QString, QByteArray>::const_iterator it = FStore->data().messageCache.constFind(key);
+			if (it != FStore->data().messageCache.constEnd() && !it.value().isEmpty())
+			{
+				APlain = it.value();
+				return true;
+			}
 		}
 	}
 	// Read-through to the persistent store for the copies that arrive after a
@@ -676,7 +693,9 @@ bool OmemoAccount::cachedMessage(const QString &AMessageId, QByteArray &APlain) 
 		else if (AMessageId.startsWith(QLatin1String("payload:")))
 			found = FMessageStore->findMessage(FStreamJid,AMessageId.mid(8),record);
 		else
-			found = FMessageStore->findMessage(FStreamJid,AMessageId,record);
+			found = AContactJid.isValid()
+				? FMessageStore->findMessage(FStreamJid,AContactJid,AMessageId,record)
+				: FMessageStore->findMessage(FStreamJid,AMessageId,record);
 		if (found)
 		{
 			APlain = record.body.toUtf8();

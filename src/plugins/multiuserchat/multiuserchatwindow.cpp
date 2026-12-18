@@ -1,6 +1,7 @@
 #include <QRegularExpression>
 #include <utils/qtcompat.h>
 #include "multiuserchatwindow.h"
+#include "muchistoryorder.h"
 
 #include <QPair>
 #include <QTimer>
@@ -55,7 +56,6 @@
 
 #define HISTORY_MESSAGES            10
 #define HISTORY_TIME_DELTA          5
-#define HISTORY_DUBLICATE_DELTA     2*60
 
 #define REJOIN_AFTER_KICK_MSEC      500
 
@@ -3146,30 +3146,26 @@ void MultiUserChatWindow::onArchiveMessagesLoaded(const QString &AId, const IArc
 		else
 			FViewWidget->clearContent();
 
-		int messageItEnd = 0;
-		QList<Message> pendingMessages = FPendingMessages.take(window);
-		while (messageItEnd<pendingMessages.count() && messageItEnd<ABody.messages.count())
-		{
-			const Message &hmessage = ABody.messages.at(messageItEnd);
-			const Message &pmessage = pendingMessages.at(pendingMessages.count()-messageItEnd-1);
-			if (hmessage.body()==pmessage.body() && qAbs(hmessage.dateTime().secsTo(pmessage.dateTime()))<HISTORY_DUBLICATE_DELTA)
-				messageItEnd++;
-			else
-				break;
-		}
+		// The archive hands one canonical ascending body now: messages[0] is
+		// the oldest row and the trailing rows repeat the pending live ones.
+		// mucHistoryPlan keeps that index maths in one place so it can be
+		// checked offscreen; the render loop itself walks oldest-to-newest.
+		const QList<Message> pendingMessages = FPendingMessages.take(window);
+		const MucHistoryPlan plan = mucHistoryPlan(ABody.messages,pendingMessages);
 
-		int messageIt = ABody.messages.count()-1;
+		int messagePos = 0;
 		QMultiMap<QDateTime,QString>::const_iterator noteIt = ABody.notes.constBegin();
-		while (messageIt>=messageItEnd || noteIt!=ABody.notes.constEnd())
+		while (messagePos<plan.render.count() || noteIt!=ABody.notes.constEnd())
 		{
-			if (messageIt>=messageItEnd && (noteIt==ABody.notes.constEnd() || ABody.messages.at(messageIt).dateTime()<noteIt.key()))
+			if (messagePos<plan.render.count()
+				&& (noteIt==ABody.notes.constEnd() || ABody.messages.at(plan.render.at(messagePos)).dateTime()<noteIt.key()))
 			{
-				const Message &message = ABody.messages.at(messageIt);
+				const Message &message = ABody.messages.at(plan.render.at(messagePos));
 				if (window)
 					showPrivateChatMessage(window,message);
 				else
 					showMultiChatUserMessage(message,message.fromJid().resource());
-				messageIt--;
+				messagePos++;
 			}
 			else if (noteIt != ABody.notes.constEnd())
 			{
@@ -3199,7 +3195,10 @@ void MultiUserChatWindow::onArchiveMessagesLoaded(const QString &AId, const IArc
 		}
 
 		WindowStatus &wstatus = FWindowStatus[window!=NULL ? window->viewWidget() : FViewWidget];
-		wstatus.startTime = !ABody.messages.isEmpty() ? ABody.messages.last().dateTime() : QDateTime();
+		// Ascending body: the first row is the lower bound for the next scroll
+		// back. Using the last row here would pin the next read to the newest
+		// message and make all older history unreachable.
+		wstatus.startTime = !ABody.messages.isEmpty() ? ABody.messages.first().dateTime() : QDateTime();
 
 		if (window)
 			LOG_STRM_INFO(streamJid(),QString("Private chat history loaded and shown, room=%1, user=%2, id=%3").arg(contactJid().bare(),window->contactJid().resource()).arg(AId));

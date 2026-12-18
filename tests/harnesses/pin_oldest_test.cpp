@@ -37,6 +37,7 @@ public:
 	QList<IMessageStoreRecord> loadMessages(const Jid &, const Jid &, const QDateTime &, int) override
 	{ QList<IMessageStoreRecord> out; for (int i=0; i<tailCount; i++) out.append(rec(1000+i)); return out; }
 	bool findMessage(const Jid &, const QString &, IMessageStoreRecord &) override { return false; }
+	bool findMessage(const Jid &, const Jid &, const QString &, IMessageStoreRecord &) override { return false; }
 	bool findMessageByTime(const Jid &, const Jid &, qint64, IMessageStoreRecord &) override { return false; }
 	bool isCovered(const Jid &, const Jid &, const QDateTime &AFrom, const QDateTime &) override
 	{ coveredFrom = AFrom; return covered; }

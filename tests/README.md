@@ -1,9 +1,10 @@
 # Offscreen regression harnesses
 
 Small standalone programs that exercise the message pipeline without a live
-XMPP server or a Vacuum profile: comparator and same-second ordering,
-XEP-0280 sender verification, shutdown behavior, history pinning, the edited
-pencil, the store writer, FTS5, retention-independent reads and paging.
+XMPP server or a Vacuum profile: comparator and same-second ordering, MUC
+history render order, XEP-0280 sender verification, shutdown behavior, history
+pinning, the edited pencil, contact-scoped OMEMO plaintext recovery and cache
+keys, the store writer, FTS5, retention-independent reads and paging.
 
 The harnesses live in `harnesses/`; `run.sh` builds them against the current
 tree's `build/src/libs/libvacuumutils.so` and the plugin sources they need,

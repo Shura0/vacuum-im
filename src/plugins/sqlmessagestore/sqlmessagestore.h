@@ -56,6 +56,8 @@ public:
 	virtual QList<IMessageStoreRecord> loadMessages(const Jid &AStreamJid, const Jid &AContactJid,
 		const QDateTime &ABefore = QDateTime(), int ACount = 100);
 	virtual bool findMessage(const Jid &AStreamJid, const QString &AId, IMessageStoreRecord &ARecord);
+	virtual bool findMessage(const Jid &AStreamJid, const Jid &AContactJid,
+		const QString &AId, IMessageStoreRecord &ARecord);
 	virtual bool findMessageByTime(const Jid &AStreamJid, const Jid &AContactJid,
 		qint64 AServerSeconds, IMessageStoreRecord &ARecord);
 	virtual QList<IMessageStoreRange> loadRanges(const Jid &AStreamJid, const Jid &AWith);

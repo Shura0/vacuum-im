@@ -13,6 +13,7 @@ set(HEADERS
 	omemo.h
 	omemoaccount.h
 	omemoattachments.h
+	omemocachekey.h
 	omemocrypto.h
 	omemodefinitions.h
 	omemodevicesdialog.h

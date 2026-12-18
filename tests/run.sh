@@ -60,6 +60,7 @@ echo "== message ordering =="
 build_and_run message_order "$H/message_order_test.cpp" "" "" "Core Xml"
 build_and_run rowid_order "$H/rowid_order_test.cpp" "" "" "Core Xml"
 build_and_run burst_order "$H/burst_order_test.cpp" "" "" "Core Xml"
+build_and_run muc_history_order "$H/muc_history_order_test.cpp" "" "$ROOT/src/plugins/multiuserchat" "Core Xml"
 
 echo "== XEP-0280 and shutdown =="
 build_and_run carbons_security \
@@ -86,6 +87,10 @@ build_and_run edited_mark \
 	"$ROOT/src/plugins/messagecorrect/messagecorrect.cpp $SS $S $W $H/edited_mark_test.cpp" \
 	"$ROOT/src/plugins/messagecorrect/messagecorrect.h $SSH $SH $WH" \
 	"$ROOT/src/plugins/messagecorrect $SQLINC" "Core Gui Widgets Xml Sql Network DBus"
+
+echo "== OMEMO plaintext cache scoping =="
+build_and_run cached_scope "$S $H/cached_message_scope_test.cpp" "$SH" "$SQLINC" "Core Sql Xml"
+build_and_run omemo_cache_key "$H/omemocachekey_test.cpp" "" "$ROOT/src/plugins/omemo" "Core Xml"
 
 echo "== store writer and safety cap =="
 build_and_run store_writer "$S $W $H/store_writer_test.cpp" "$SH $WH" \

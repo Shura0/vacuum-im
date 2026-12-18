@@ -60,6 +60,9 @@ public:
 	bool removeMessagesRange(const Jid &AStreamJid, const Jid &AContactJid,
 		const QDateTime &AFrom, const QDateTime &ATo, const QString &AThreadId = QString());
 	IMessageStoreRecord findMessage(const Jid &AStreamJid, const QString &AId);
+	// The same lookup restricted to one conversation; a null AContactJid keeps
+	// the account-wide behaviour for content-addressed ids (payload hashes).
+	IMessageStoreRecord findMessage(const Jid &AStreamJid, const Jid &AContactJid, const QString &AId);
 	IMessageStoreRecord findMessageByTime(const Jid &AStreamJid, const Jid &AContactJid, qint64 AServerSeconds);
 	QList<IMessageStoreRange> loadRanges(const Jid &AStreamJid, const Jid &AWith);
 	// True when the disjoint ranges of the conversation cover the whole window.

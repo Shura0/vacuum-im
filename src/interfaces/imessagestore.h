@@ -106,6 +106,12 @@ public:
     // archive copies that reference them. The newest match wins.
     // Returns false when the account or the id is unknown.
     virtual bool findMessage(const Jid &AStreamJid, const QString &AId, IMessageStoreRecord &ARecord) =0;
+    // The same lookup restricted to one conversation. Stanza ids are unique
+    // only per (account, contact), so an account-wide lookup can return the
+    // plaintext of a different contact - OMEMO recovery must use this overload
+    // whenever it knows the peer. AContactJid of null keeps the wide lookup.
+    virtual bool findMessage(const Jid &AStreamJid, const Jid &AContactJid,
+        const QString &AId, IMessageStoreRecord &ARecord) =0;
     // Finds the message of the contact whose server stamp is closest to
     // AServerSeconds within +-3 s (the clock-skew window of the OMEMO archive
     // bridges): the recovery of a copy whose ids were re-assigned by the server.
@@ -141,7 +147,7 @@ protected:
     virtual void readyChanged(bool AReady) =0;
 };
 
-Q_DECLARE_INTERFACE(IMessageStore, "Vacuum.Plugin.IMessageStore/1.6")
+Q_DECLARE_INTERFACE(IMessageStore, "Vacuum.Plugin.IMessageStore/1.7")
 
 Q_DECLARE_METATYPE(IMessageStoreRecord)
 

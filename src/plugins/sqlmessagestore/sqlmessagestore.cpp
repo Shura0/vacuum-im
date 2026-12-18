@@ -515,6 +515,16 @@ bool SqlMessageStore::findMessage(const Jid &AStreamJid, const QString &AId, IMe
 	return ARecord.rowId > 0 && !ARecord.body.isEmpty();
 }
 
+bool SqlMessageStore::findMessage(const Jid &AStreamJid, const Jid &AContactJid,
+	const QString &AId, IMessageStoreRecord &ARecord)
+{
+	if (!FStore->isReady() || AId.isEmpty())
+		return false;
+	waitWrites();
+	ARecord = FStore->findMessage(AStreamJid, AContactJid, AId);
+	return ARecord.rowId > 0 && !ARecord.body.isEmpty();
+}
+
 bool SqlMessageStore::findMessageByTime(const Jid &AStreamJid, const Jid &AContactJid,
 	qint64 AServerSeconds, IMessageStoreRecord &ARecord)
 {

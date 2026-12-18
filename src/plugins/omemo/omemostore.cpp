@@ -1,5 +1,7 @@
 #include "omemostore.h"
 
+#include "omemocachekey.h"
+
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -554,12 +556,17 @@ bool OmemoStore::deserialize(const QByteArray &APayload)
 
 	const QJsonObject messageCache = root.value(QStringLiteral("messageCache")).toObject();
 	// Migration path: older store files still contain the plaintext cache
-	// section; it is loaded for this session and never written back.
+	// section; it is loaded for this session and never written back. Only the
+	// self-scoped keys ("time:", "payload:") can still be read: bare stanza
+	// ids were per-conversation all along, and the in-memory lookup is
+	// contact-scoped now (omemoCacheKey), so loading them would only occupy
+	// the cache.
 	for (QJsonObject::const_iterator it=messageCache.constBegin(); it!=messageCache.constEnd(); ++it)
 	{
+		const QString key = it.key();
 		const QByteArray plain = decode(it.value().toString());
-		if (!it.key().isEmpty() && !plain.isEmpty())
-			data.messageCache.insert(it.key(),plain);
+		if (!key.isEmpty() && !plain.isEmpty() && !omemoCacheKey(key,Jid::null).isEmpty())
+			data.messageCache.insert(key,plain);
 	}
 
 	if (version >= 2)

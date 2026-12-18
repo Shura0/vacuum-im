@@ -663,7 +663,7 @@ bool Omemo::messageReadWrite(int AOrder, const Jid &AStreamJid, Message &AMessag
 			&& account->isChatEnabled(AMessage.toJid().bare())
 			&& body.contains(QStringLiteral("aesgcm://")))
 		{
-			account->cacheMessage(AMessage.id(),body.toUtf8());
+			account->cacheMessage(AMessage.id(),body.toUtf8(),AMessage.toJid());
 			const QString sanitized = sanitizeOmemoBody(account,body,true);
 			if (!sanitized.isEmpty() && sanitized != body)
 				replaceBody(AMessage.stanza(),sanitized);
@@ -720,7 +720,7 @@ bool Omemo::decryptMessage(const Jid &AStreamJid, Message &AMessage, int ADirect
 		// value, making the message invisible in the chat window.
 		QByteArray cached;
 		const QString payloadKey = omemoPayloadKey(encrypted);
-		bool fromCache = account != nullptr && account->cachedMessage(AMessage.id(),cached);
+		bool fromCache = account != nullptr && account->cachedMessage(AMessage.id(),cached,Jid(contact));
 		if (!fromCache && !payloadKey.isEmpty())
 			fromCache = account != nullptr && account->cachedMessage(payloadKey,cached);
 		if (!fromCache)
@@ -759,7 +759,7 @@ bool Omemo::decryptMessage(const Jid &AStreamJid, Message &AMessage, int ADirect
 			|| archiveBody.contains(QStringLiteral("I sent you an OMEMO encrypted message"))))
 	{
 		QByteArray cached;
-		bool fromCache = account->cachedMessage(AMessage.id(),cached);
+		bool fromCache = account->cachedMessage(AMessage.id(),cached,Jid(contact));
 		if (!fromCache)
 			cached = cachedOmemoTimeMessage(account,contact,AMessage.dateTime());
 		if (fromCache || !cached.isEmpty())
@@ -1030,7 +1030,7 @@ bool Omemo::processInbound(const Jid &AStreamJid, Stanza &AStanza, QString *APla
 		QString plainText = sanitizeOmemoBody(account,QString::fromUtf8(plain),true);
 		const QByteArray sanitized = plainText.toUtf8();
 
-		account->cacheMessage(messageId,sanitized);
+		account->cacheMessage(messageId,sanitized,Jid(sender));
 		const QString payloadKey = omemoPayloadKey(encrypted);
 		if (!payloadKey.isEmpty())
 			account->cacheMessage(payloadKey,sanitized);
@@ -1169,7 +1169,7 @@ bool Omemo::processOutbound(const Jid &AStreamJid, Stanza &AStanza)
 
 	QByteArray plain = AStanza.firstElement(QStringLiteral("body")).text().toUtf8();
 	QByteArray cached;
-	if (account->cachedMessage(messageId,cached) && cached.contains("aesgcm://"))
+	if (account->cachedMessage(messageId,cached,Jid(contactJid)) && cached.contains("aesgcm://"))
 		plain = cached;
 	if (!encryptStanza(account,contactJid,AStanza,plain))
 	{
@@ -1180,7 +1180,7 @@ bool Omemo::processOutbound(const Jid &AStreamJid, Stanza &AStanza)
 		return true;
 	}
 
-	account->cacheMessage(messageId,plain);
+	account->cacheMessage(messageId,plain,Jid(contactJid));
 	const QDomElement encrypted = AStanza.firstElement(QStringLiteral("encrypted"),QString::fromLatin1(OMEMO_NS));
 	const QString payloadKey = omemoPayloadKey(encrypted);
 	if (!payloadKey.isEmpty())
@@ -1307,7 +1307,7 @@ void Omemo::flushPending(OmemoAccount *AAccount, const QString &AJid)
 		Stanza stanza = message.stanza;
 		QByteArray plain = stanza.firstElement(QStringLiteral("body")).text().toUtf8();
 		QByteArray cached;
-		if (AAccount->cachedMessage(stanza.id(),cached) && cached.contains("aesgcm://"))
+		if (AAccount->cachedMessage(stanza.id(),cached,Jid(contactJid)) && cached.contains("aesgcm://"))
 			plain = cached;
 		if (!encryptStanza(AAccount,contactJid,stanza,plain))
 		{
@@ -1315,7 +1315,7 @@ void Omemo::flushPending(OmemoAccount *AAccount, const QString &AJid)
 			setMessageStatus(stanza.id(),StatusFailed);
 			continue;
 		}
-		AAccount->cacheMessage(stanza.id(),plain);
+		AAccount->cacheMessage(stanza.id(),plain,Jid(contactJid));
 		setMessageStatus(stanza.id(),StatusEncrypted);
 		markStanzaStatus(stanza,StatusEncrypted);
 		if (!sendRaw(message.streamJid,stanza))
