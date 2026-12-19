@@ -2,6 +2,7 @@
 
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QSet>
 #include <QStringList>
 #include <QTimer>
 #include <utils/logger.h>
@@ -281,6 +282,8 @@ bool StoreDatabase::createSchema()
 		"UPDATE message SET hidden=1 WHERE hidden=0 AND replaces_stanza_id<>'' AND id NOT IN ("
 		" SELECT MAX(id) FROM message WHERE hidden=0 AND replaces_stanza_id<>''"
 		" GROUP BY account,contact,replaces_stanza_id)");
+	// An archived OMEMO notice stored before the writer refused them: never content.
+	purgeOmemoPlaceholders();
 	// A plain MAM replay stored before this check existed: keep the earliest
 	// copy (the live one) and hide later duplicates with the same content.
 	schema.exec(
@@ -289,6 +292,10 @@ bool StoreDatabase::createSchema()
 		"  AND p.contact=message.contact AND p.direction=message.direction"
 		"  AND p.body=message.body AND ABS(p.server_time-message.server_time)<=2"
 		"  AND p.id<message.id)");
+	// ...but a duplicate whose sibling knows the message was OMEMO must yield to it:
+	// the mark of a served row is taken from the row itself, so keeping the
+	// marker-less copy renders an encrypted message as the red open padlock.
+	collapsePlainDuplicates();
 	ensureVisibleCorrections();
 
 	FReady = true;
@@ -296,41 +303,98 @@ bool StoreDatabase::createSchema()
 	return true;
 }
 
+QString StoreDatabase::correctionRoot(const QString &AId, const QString &AAccount, const QString &AContact) const
+{
+	QString root = AId;
+	QSet<QString> visited;   // a malformed chain with a cycle must not loop
+	while (!visited.contains(root))
+	{
+		visited.insert(root);
+		QSqlQuery query(database());
+		query.prepare("SELECT IFNULL(replaces_stanza_id,'') FROM message"
+			" WHERE account=:account AND contact=:contact AND stanza_id=:id"
+			" ORDER BY id DESC LIMIT 1");
+		query.bindValue(":account",AAccount);
+		query.bindValue(":contact",AContact);
+		query.bindValue(":id",root);
+		if (!query.exec() || !query.next())
+			break;
+		const QString next = query.value(0).toString();
+		if (next.isEmpty() || next==root)
+			break;
+		root = next;
+	}
+	return root;
+}
+
 void StoreDatabase::ensureVisibleCorrections()
 {
 	QSqlDatabase db = database();
-	// Every chain of edits must have exactly one visible row: the newest one.
-	// A chain can end up fully hidden when a MAM replay of an older edit hides
-	// the newer one on insert; restore visibility by id (insertion order).
+	// Every edit chain must have exactly one visible row: the newest one. Group
+	// by the ROOT of the chain, not by the literal <replace/> target: a second
+	// edit can reference the previous edit (M <- C1 <- C2), which used to leave
+	// two visible versions of one message.
+	struct ChainGroup {
+		QString account;
+		QString contact;
+		QString root;
+		QStringList targets;
+	};
 	QSqlQuery targets(db);
-	if (!targets.exec("SELECT DISTINCT account,contact,replaces_stanza_id FROM message"
-		" WHERE replaces_stanza_id<>''"))
+	if (!targets.exec("SELECT DISTINCT account,contact,IFNULL(replaces_stanza_id,'') FROM message"
+		" WHERE IFNULL(replaces_stanza_id,'')<>''"))
 		return;
+	QHash<QString,ChainGroup> groups;
 	while (targets.next())
 	{
-		const QString targetId = targets.value(2).toString();
+		const QString account = targets.value(0).toString();
+		const QString contact = targets.value(1).toString();
+		const QString target = targets.value(2).toString();
+		const QString root = correctionRoot(target,account,contact);
+		const QString key = account+"|"+contact+"|"+root;
+		ChainGroup &group = groups[key];
+		group.account = account;
+		group.contact = contact;
+		group.root = root;
+		if (!group.targets.contains(target))
+			group.targets.append(target);
+	}
+
+	for (QHash<QString,ChainGroup>::const_iterator it=groups.constBegin(); it!=groups.constEnd(); ++it)
+	{
+		const ChainGroup &group = *it;
+		QStringList ids = group.targets;
+		if (!ids.contains(group.root))
+			ids.append(group.root);
+		QString marks;
+		for (int i=0; i<ids.count(); i++)
+			marks += i>0 ? ",?" : "?";
+		const QString chainPredicate = "stanza_id IN ("+marks+") OR replaces_stanza_id IN ("+marks+")";
+
+		// A chain can be fully hidden by a replay of an older edit; restore the
+		// newest one by edit time (insertion order as the tie-break).
 		QSqlQuery newest(db);
-		newest.prepare("SELECT id FROM message WHERE account=:a AND contact=:c AND replaces_stanza_id=:r"
-			" ORDER BY (edit_time>0) DESC, edit_time DESC, (encryption>0) DESC, (source=0) DESC, id DESC LIMIT 1");
-		newest.bindValue(":a",targets.value(0));
-		newest.bindValue(":c",targets.value(1));
-		newest.bindValue(":r",targetId);
+		newest.prepare("SELECT id FROM message WHERE account=? AND contact=? AND ("
+			+chainPredicate+") ORDER BY (edit_time>0) DESC, edit_time DESC,"
+			" (encryption>0) DESC, (source=0) DESC, id DESC LIMIT 1");
+		newest.addBindValue(group.account);
+		newest.addBindValue(group.contact);
+		for (int i=0; i<ids.count(); i++) newest.addBindValue(ids.at(i));
+		for (int i=0; i<ids.count(); i++) newest.addBindValue(ids.at(i));
 		if (!newest.exec() || !newest.next())
 			continue;
 		const QVariant visibleId = newest.value(0);
 
-		//Keep exactly one visible row per edit chain: the keeper alone is shown,
-		//every other version of the same message is hidden. Without this pass a
-		//chain that grew during the session (a live edit plus the archive copy of
-		//the same edit) kept both rows visible, so the correction was displayed as
-		//an extra message next to the one it replaces.
+		// Keep exactly one visible row per chain: the keeper alone is shown,
+		// every other version of the message is hidden.
 		QSqlQuery hideRivals(db);
-		hideRivals.prepare("UPDATE message SET hidden=1 WHERE account=:a AND contact=:c"
-			" AND replaces_stanza_id=:r AND id<>:keep AND hidden=0");
-		hideRivals.bindValue(":a",targets.value(0));
-		hideRivals.bindValue(":c",targets.value(1));
-		hideRivals.bindValue(":r",targetId);
-		hideRivals.bindValue(":keep",visibleId);
+		hideRivals.prepare("UPDATE message SET hidden=1 WHERE account=? AND contact=?"
+			" AND hidden=0 AND id<>? AND ("+chainPredicate+")");
+		hideRivals.addBindValue(group.account);
+		hideRivals.addBindValue(group.contact);
+		hideRivals.addBindValue(visibleId);
+		for (int i=0; i<ids.count(); i++) hideRivals.addBindValue(ids.at(i));
+		for (int i=0; i<ids.count(); i++) hideRivals.addBindValue(ids.at(i));
 		hideRivals.exec();
 
 		QSqlQuery show(db);
@@ -341,27 +405,140 @@ void StoreDatabase::ensureVisibleCorrections()
 		// The same message delivered from a second device carries a different
 		// stanza id, so its original is not the literal <replace/> target and
 		// survives as a second "first" message next to the correction. Hide
-		// every visible plain row whose text/timestamp matches the superseded
-		// original, keeping only the corrected version of that message.
+		// every visible plain row whose text/timestamp matches the original.
 		QSqlQuery originalText(db);
 		originalText.prepare("SELECT body,server_time FROM message WHERE account=:a AND contact=:c"
-			" AND (stanza_id=:r OR server_id=:r) LIMIT 1");
-		originalText.bindValue(":a",targets.value(0));
-		originalText.bindValue(":c",targets.value(1));
-		originalText.bindValue(":r",targetId);
+			" AND (stanza_id=:root OR server_id=:root) ORDER BY id ASC LIMIT 1");
+		originalText.bindValue(":a",group.account);
+		originalText.bindValue(":c",group.contact);
+		originalText.bindValue(":root",group.root);
 		if (!originalText.exec() || !originalText.next())
 			continue;
 		QSqlQuery hide(db);
 		hide.prepare("UPDATE message SET hidden=1 WHERE hidden=0 AND account=:a AND contact=:c"
 			" AND IFNULL(replaces_stanza_id,'')='' AND id<>:keep"
 			" AND body=:body AND ABS(server_time-:time)<=2");
-		hide.bindValue(":a",targets.value(0));
-		hide.bindValue(":c",targets.value(1));
+		hide.bindValue(":a",group.account);
+		hide.bindValue(":c",group.contact);
 		hide.bindValue(":keep",visibleId);
 		hide.bindValue(":body",originalText.value(0));
 		hide.bindValue(":time",originalText.value(1));
 		hide.exec();
 	}
+}
+
+bool StoreDatabase::isOmemoPlaceholder(const QString &ABody)
+{
+	if (ABody.startsWith(QStringLiteral("[OMEMO")))
+		return true;
+	QString body = ABody.trimmed();
+	if (body.startsWith(QLatin1Char('[')) && body.endsWith(QLatin1Char(']')))
+		body = body.mid(1, body.length() - 2).trimmed();
+	if (body.endsWith(QLatin1Char('.')) || body.endsWith(QLatin1Char('!')))
+		body.chop(1);
+	const QString normalized = body.toLower();
+	return normalized == QStringLiteral("this message is omemo encrypted")
+		|| normalized.startsWith(QStringLiteral("i sent you an omemo encrypted message"));
+}
+
+// Rows stored before the writer started refusing them: another client's archived
+// notice instead of the peer text. They are not content, and a visible one also
+// takes the place of the real copy of that message.
+void StoreDatabase::purgeOmemoPlaceholders()
+{
+	QSqlDatabase db = database();
+	QSqlQuery candidates(db);
+	if (!candidates.exec("SELECT id, body FROM message WHERE body LIKE '%OMEMO encrypted%'"))
+		return;
+	QList<qint64> doomed;
+	while (candidates.next())
+	{
+		if (isOmemoPlaceholder(candidates.value(1).toString()))
+			doomed.append(candidates.value(0).toLongLong());
+	}
+	if (doomed.isEmpty())
+		return;
+
+	QSqlQuery remove(db);
+	remove.prepare("DELETE FROM message WHERE id=:id");
+	for (const qint64 rowId : doomed)
+	{
+		remove.bindValue(":id",rowId);
+		remove.exec();
+	}
+	LOG_INFO(QString("Message store: removed %1 archived OMEMO notice rows").arg(doomed.count()));
+}
+
+// One message delivered twice (the live stanza, its carbon, a MAM replay) is stored
+// as two rows with the same text at the same second. The encryption mark of a served
+// row comes from the row itself, while the copy folded in from the file archive
+// carries no <omemo status> marker in its DOM. Keeping the earliest row then hid the
+// informed copy, so a genuinely encrypted message was rendered with the red
+// "not encrypted" open padlock. Group key is the same one insertMessage() uses to
+// recognize a re-delivery, so unrelated identical texts are never collapsed.
+void StoreDatabase::collapsePlainDuplicates()
+{
+	QSqlDatabase db = database();
+	QSqlQuery groups(db);
+	if (!groups.exec("SELECT DISTINCT m.account,m.contact,m.direction,m.body,m.server_time"
+		" FROM message m WHERE m.hidden=0 AND m.encryption=0 AND m.body<>''"
+		" AND IFNULL(m.replaces_stanza_id,'')=''"
+		" AND EXISTS (SELECT 1 FROM message o WHERE o.account=m.account AND o.contact=m.contact"
+		"   AND o.direction=m.direction AND o.body=m.body AND ABS(o.server_time-m.server_time)<=2"
+		"   AND o.encryption>0)"))
+		return;
+
+	while (groups.next())
+	{
+		QSqlQuery keeper(db);
+		keeper.prepare("SELECT id FROM message WHERE account=:a AND contact=:c AND direction=:d"
+			" AND body=:b AND ABS(server_time-:t)<=2 AND encryption>0"
+			" ORDER BY (source=0) DESC, id ASC LIMIT 1");
+		keeper.bindValue(":a",groups.value(0));
+		keeper.bindValue(":c",groups.value(1));
+		keeper.bindValue(":d",groups.value(2));
+		keeper.bindValue(":b",groups.value(3));
+		keeper.bindValue(":t",groups.value(4));
+		if (!keeper.exec() || !keeper.next())
+			continue;
+		const QVariant keeperId = keeper.value(0);
+
+		QSqlQuery hide(db);
+		hide.prepare("UPDATE message SET hidden=1 WHERE account=:a AND contact=:c AND direction=:d"
+			" AND body=:b AND ABS(server_time-:t)<=2 AND id<>:keep AND hidden=0");
+		hide.bindValue(":a",groups.value(0));
+		hide.bindValue(":c",groups.value(1));
+		hide.bindValue(":d",groups.value(2));
+		hide.bindValue(":b",groups.value(3));
+		hide.bindValue(":t",groups.value(4));
+		hide.bindValue(":keep",keeperId);
+		hide.exec();
+
+		QSqlQuery show(db);
+		show.prepare("UPDATE message SET hidden=0 WHERE id=:id");
+		show.bindValue(":id",keeperId);
+		show.exec();
+	}
+}
+
+// A copy that knows the message was OMEMO must not lose to a copy that only knows
+// the text: the store-served row carries no envelope and no <omemo status> marker of
+// its own, its mark is rebuilt from these columns, so dropping the state renders an
+// encrypted message as the red "not encrypted" open padlock.
+void StoreDatabase::applyEncryptionInfo(qint64 ARowId, const IMessageStoreRecord &ARecord)
+{
+	if (ARecord.encryption <= IMessageStore::EncPlain)
+		return;
+
+	QSqlQuery upgrade(database());
+	upgrade.prepare("UPDATE message SET encryption=:encryption, sender_device=:device,"
+		" payload_key=:payload WHERE id=:id");
+	upgrade.bindValue(":encryption",ARecord.encryption);
+	upgrade.bindValue(":device",ARecord.senderDevice);
+	upgrade.bindValue(":payload",ARecord.payloadKey);
+	upgrade.bindValue(":id",ARowId);
+	if (!upgrade.exec())
+		LOG_ERROR(QString("Failed to store the OMEMO state of a re-delivered message: %1").arg(upgrade.lastError().text()));
 }
 
 bool StoreDatabase::detectFts5()
@@ -398,15 +575,22 @@ qint64 StoreDatabase::insertMessage(const IMessageStoreRecord &ARecord)
 	{
 		QSqlQuery replay(db);
 		replay.prepare(
-			"SELECT 1 FROM message WHERE account=:account AND contact=:contact"
-			" AND direction=:direction AND body=:body AND ABS(server_time-:time)<=2 LIMIT 1");
+			"SELECT id, encryption FROM message WHERE account=:account AND contact=:contact"
+			" AND direction=:direction AND body=:body AND ABS(server_time-:time)<=2"
+			" ORDER BY (encryption>0) DESC, id ASC LIMIT 1");
 		replay.bindValue(":account",account);
 		replay.bindValue(":contact",contact);
 		replay.bindValue(":direction",ARecord.directionIn ? 1 : 0);
 		replay.bindValue(":body",ARecord.body);
 		replay.bindValue(":time",incomingTime);
 		if (replay.exec() && replay.next())
-			return -1; // the very same message already exists; MAM re-delivery
+		{
+			// the very same message already exists; MAM re-delivery. Keep the
+			// encryption state of whichever copy knows it.
+			if (ARecord.encryption > 0 && replay.value(1).toInt() == IMessageStore::EncPlain)
+				applyEncryptionInfo(replay.value(0).toLongLong(),ARecord);
+			return -1;
+		}
 	}
 
 	if (isCorrection)
@@ -433,17 +617,8 @@ qint64 StoreDatabase::insertMessage(const IMessageStoreRecord &ARecord)
 			//so a live correction of the same text upgrades it instead of being
 			//dropped - otherwise the served row has no marker and the message is
 			//rendered with the red "not encrypted" open padlock.
-			if (ARecord.encryption > 0 && same.value(1).toInt() == 0)
-			{
-				QSqlQuery upgrade(db);
-				upgrade.prepare("UPDATE message SET encryption=:encryption, sender_device=:device,"
-					" payload_key=:payload WHERE id=:id");
-				upgrade.bindValue(":encryption",ARecord.encryption);
-				upgrade.bindValue(":device",ARecord.senderDevice);
-				upgrade.bindValue(":payload",ARecord.payloadKey);
-				upgrade.bindValue(":id",same.value(0));
-				upgrade.exec();
-			}
+			if (ARecord.encryption > 0 && same.value(1).toInt() == IMessageStore::EncPlain)
+				applyEncryptionInfo(same.value(0).toLongLong(),ARecord);
 			return -1; // the very same correction is already stored
 		}
 	}
@@ -455,13 +630,20 @@ qint64 StoreDatabase::insertMessage(const IMessageStoreRecord &ARecord)
 	qint64 serverTime = ARecord.serverTime.toSecsSinceEpoch();
 	if (isCorrection)
 	{
+		// An edit may point at the previous edit instead of the original. Fold
+		// the chain to its root so the timestamp and the hide both use the
+		// original message, not the intermediate version.
+		const QString chainRoot = ARecord.replacesStanzaId.isEmpty() ? QString()
+			: correctionRoot(ARecord.replacesStanzaId,account,contact);
 		QSqlQuery original(db);
 		original.prepare(
 			"SELECT MIN(server_time) FROM message WHERE account=:account AND contact=:contact"
-			" AND ((:rsid<>'' AND stanza_id=:rsid) OR (:srvid<>'' AND server_id=:srvid))");
+			" AND ((:rsid<>'' AND (stanza_id=:rsid OR (:root<>'' AND stanza_id=:root)))"
+			"   OR (:srvid<>'' AND server_id=:srvid))");
 		original.bindValue(":account",account);
 		original.bindValue(":contact",contact);
 		original.bindValue(":rsid",ARecord.replacesStanzaId);
+		original.bindValue(":root",chainRoot);
 		original.bindValue(":srvid",ARecord.replacesServerId);
 		if (original.exec() && original.next() && !original.value(0).isNull())
 			serverTime = original.value(0).toLongLong();
@@ -469,11 +651,13 @@ qint64 StoreDatabase::insertMessage(const IMessageStoreRecord &ARecord)
 		QSqlQuery replaces(db);
 		replaces.prepare(
 			"UPDATE message SET hidden=1 WHERE account=:account AND contact=:contact AND hidden=0"
-			" AND ((:rsid<>'' AND (stanza_id=:rsid OR replaces_stanza_id=:rsid))"
+			" AND ((:rsid<>'' AND (stanza_id=:rsid OR replaces_stanza_id=:rsid"
+			"   OR (:root<>'' AND (stanza_id=:root OR replaces_stanza_id=:root))))"
 			"   OR (:srvid<>'' AND (server_id=:srvid OR replaces_server_id=:srvid)))");
 		replaces.bindValue(":account",account);
 		replaces.bindValue(":contact",contact);
 		replaces.bindValue(":rsid",ARecord.replacesStanzaId);
+		replaces.bindValue(":root",chainRoot);
 		replaces.bindValue(":srvid",ARecord.replacesServerId);
 		if (!replaces.exec())
 			LOG_ERROR(QString("Failed to hide the corrected message: %1").arg(replaces.lastError().text()));
@@ -686,7 +870,13 @@ QList<IMessageStoreRecord> StoreDatabase::searchByLike(const Jid &AStreamJid, co
 	if (ATo.isValid())
 		inner.append(" AND server_time<=:to");
 	if (!AText.isEmpty())
+	{
+		// A text search is about messages, not status lines; the FTS branch
+		// already filters them, so keep both search paths identical. Plain
+		// history reads (empty text) still include notes for loadHeaders().
+		inner.append(" AND is_note=0");
 		inner.append(" AND body LIKE :text ESCAPE '\\'");
+	}
 	inner.append(AOrder==Qt::AscendingOrder ? " ORDER BY server_time ASC, id ASC" : " ORDER BY server_time DESC, id DESC");
 	if (AMaxItems > 0)
 		inner.append(QString(" LIMIT %1").arg(AMaxItems));
@@ -891,7 +1081,7 @@ QDateTime StoreDatabase::oldestMessageTime(const Jid &AStreamJid, const Jid &AWi
 	return oldest;
 }
 
-int StoreDatabase::applyRetention(int ADays)
+int StoreDatabase::applyRetention(int ADays, bool ACompact)
 {
 	if (!FReady || ADays<=0)
 		return 0;
@@ -907,12 +1097,19 @@ int StoreDatabase::applyRetention(int ADays)
 	if (!query.exec(QStringLiteral("DELETE FROM mam_range WHERE to_time<%1").arg(cutoff)))
 		LOG_ERROR(QString("Failed to drop old archive coverage: %1").arg(query.lastError().text()));
 
-	// VACUUM rewrites the database, so it must run outside a transaction with
-	// no writer active; both happen here at startup and on an option change.
-	if (!query.exec(QStringLiteral("VACUUM")))
-		LOG_WARNING(QString("Failed to compact the message store: %1").arg(query.lastError().text()));
-	else
-		LOG_INFO(QString("Message store retention removed %1 rows and compacted the database").arg(removed));
+	// VACUUM rewrites the database and needs an exclusive lock. Startup calls
+	// with ACompact=true (the writer is not open yet); a runtime option change
+	// passes false because the writer holds a second connection and may be
+	// inside a batch transaction - a VACUUM there only logs SQLITE_BUSY.
+	if (ACompact)
+	{
+		if (!query.exec(QStringLiteral("VACUUM")))
+			LOG_WARNING(QString("Failed to compact the message store: %1").arg(query.lastError().text()));
+		else
+			LOG_INFO(QString("Message store retention removed %1 rows and compacted the database").arg(removed));
+	}
+	else if (removed > 0)
+		LOG_INFO(QString("Message store retention removed %1 rows (compaction deferred)").arg(removed));
 	return removed;
 }
 

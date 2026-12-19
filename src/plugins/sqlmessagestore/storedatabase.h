@@ -40,6 +40,16 @@ public:
 	bool isReady() const;
 	bool fts5Available() const;
 
+	// The plaintext notices other clients archive in place of the text of an
+	// encrypted message. The store keeps the peer text only, so these are never
+	// content: the bracketed and the bare sentence both occur in the wild (Gajim
+	// writes "[This message is OMEMO encrypted]", Conversations/Snikket write the
+	// same words without the brackets and with a full stop), and the local
+	// decryption placeholders are prefixed with "[OMEMO" in every translation.
+	// Shared by the writer (which refuses such a body) and the migration (which
+	// removes the rows stored before the refusal existed).
+	static bool isOmemoPlaceholder(const QString &ABody);
+
 	qint64 insertMessage(const IMessageStoreRecord &ARecord);
 	// One transaction for the whole batch; correction chains are normalized
 	// once at the end instead of after every single insert.
@@ -72,7 +82,9 @@ public:
 	QDateTime oldestMessageTime(const Jid &AStreamJid, const Jid &AWith);
 	// Drops messages and coverage ranges older than the given number of days
 	// and compacts the database. Zero disables retention; returns row count.
-	int applyRetention(int ADays);
+	// ACompact runs VACUUM, which needs an exclusive lock; pass false while the
+	// writer connection is open (runtime option changes).
+	int applyRetention(int ADays, bool ACompact = true);
 	bool saveRange(const IMessageStoreRange &ARange);
 	// Coverage accumulation: an archive answer is folded into a per-conversation
 	// window in memory and written out in one batch later, so a full archive
@@ -100,6 +112,13 @@ private:
 	QHash<QString, IMessageStoreRange> FPendingRanges;
 	QTimer *FRangesTimer;
 	void ensureVisibleCorrections();
+	// Follows replaces_stanza_id to the original message of a XEP-0308 chain.
+	// Some clients point each edit at the previous edit instead of the original;
+	// without folding those chains onto one root they keep two visible rows.
+	QString correctionRoot(const QString &AId, const QString &AAccount, const QString &AContact) const;
+	void purgeOmemoPlaceholders();
+	void collapsePlainDuplicates();
+	void applyEncryptionInfo(qint64 ARowId, const IMessageStoreRecord &ARecord);
 };
 
 #endif // STOREDATABASE_H

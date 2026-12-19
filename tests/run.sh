@@ -95,6 +95,9 @@ echo "== OMEMO plaintext cache scoping =="
 build_and_run cached_scope "$S $H/cached_message_scope_test.cpp" "$SH" "$SQLINC" "Core Sql Xml"
 build_and_run omemo_cache_key "$H/omemocachekey_test.cpp" "" "$ROOT/src/plugins/omemo" "Core Xml"
 
+echo "== correction chains and text search =="
+build_and_run chain_corrections "$S $H/chain_corrections_test.cpp" "$SH" "$SQLINC" "Core Sql Xml"
+
 echo "== store writer and safety cap =="
 build_and_run store_writer "$S $W $H/store_writer_test.cpp" "$SH $WH" \
 	"$SQLINC" "Core Sql Xml"

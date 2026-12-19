@@ -494,7 +494,11 @@ void SqlMessageStore::onOptionChanged(const OptionsNode &ANode)
 	if (path==OPV_HISTORY_LOCALSTORE || path==OPV_HISTORY_LOCALFORMAT)
 		emit capabilitiesChanged(Jid::null);
 	else if (path==OPV_HISTORY_RETENTION_DAYS)
-		FStore->applyRetention(ANode.value().toInt());
+	{
+		// The writer connection is live at runtime; VACUUM would fail with
+		// SQLITE_BUSY. The startup pruning already compacted the database.
+		FStore->applyRetention(ANode.value().toInt(),false);
+	}
 }
 
 bool SqlMessageStore::isReady() const
@@ -591,26 +595,6 @@ void SqlMessageStore::endBatch()
 	FStore->endBatch();
 }
 
-//The plaintext notices other clients archive in place of the text of an encrypted
-//message: the store keeps the peer text only, so these are never content. The
-//bracketed and the bare sentence are both seen in the wild (Gajim writes
-//"[This message is OMEMO encrypted]", Conversations/Snikket write the same words
-//without the brackets and with a full stop), and the local decryption placeholders
-//are prefixed with "[OMEMO" in every translation.
-static bool isOmemoPlaceholder(const QString &ABody)
-{
-	if (ABody.startsWith(QStringLiteral("[OMEMO")))
-		return true;
-	QString body = ABody.trimmed();
-	if (body.startsWith(QLatin1Char('[')) && body.endsWith(QLatin1Char(']')))
-		body = body.mid(1, body.length() - 2).trimmed();
-	if (body.endsWith(QLatin1Char('.')) || body.endsWith(QLatin1Char('!')))
-		body.chop(1);
-	const QString normalized = body.toLower();
-	return normalized == QStringLiteral("this message is omemo encrypted")
-		|| normalized.startsWith(QStringLiteral("i sent you an omemo encrypted message"));
-}
-
 bool SqlMessageStore::makeRecord(IMessageStoreRecord &ARecord, const Jid &AStreamJid, const Message &AMessage,
 	bool ADirectionIn, int ASource) const
 {
@@ -683,7 +667,7 @@ bool SqlMessageStore::makeRecord(IMessageStoreRecord &ARecord, const Jid &AStrea
 	else
 		ARecord.encryption = IMessageStore::EncPlain;
 
-	if (isOmemoPlaceholder(ARecord.body))
+	if (StoreDatabase::isOmemoPlaceholder(ARecord.body))
 		return false;
 
 	ARecord.source = ASource;

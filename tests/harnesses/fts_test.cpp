@@ -50,6 +50,15 @@ int main(int argc, char **argv)
 	hits = db.loadMessagesRange(stream,peer,QDateTime(),QDateTime(),Qt::AscendingOrder,50,QStringLiteral("ёж"));
 	CHECK(hits.count()==1,"yo/ezh search works");
 
+	// A text search must not return status lines/call notes in either path.
+	IMessageStoreRecord note = rec("n1"," uniqueword note",1004);
+	note.isNote = true;
+	CHECK(db.insertMessage(note)>0,"note stored");
+	hits = db.loadMessagesRange(stream,peer,QDateTime(),QDateTime(),Qt::AscendingOrder,50,QStringLiteral("uniqueword"));
+	CHECK(hits.count()==0 && hits.isEmpty(),"FTS text search excludes notes");
+	hits = db.searchByLike(stream,peer,QDateTime(),QDateTime(),Qt::AscendingOrder,50,QStringLiteral("uniqueword"));
+	CHECK(hits.isEmpty(),"LIKE text search excludes notes too");
+
 	// A correction hides the old row; its unique word must vanish from search.
 	QList<IMessageStoreRecord> chain;
 	chain << rec("e","уникальноеслово original",1010)
