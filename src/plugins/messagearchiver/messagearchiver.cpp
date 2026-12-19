@@ -968,9 +968,16 @@ void MessageArchiver::loadPendingMessages(const Jid &AStreamJid)
 				{
 					bool directionIn = QVariant(messageElem.attribute("x-archive-direction-in")).toBool();
 					messageElem.removeAttribute("x-archive-direction-in");
+					const QString source = messageElem.attribute("x-archive-message-source");
+					messageElem.removeAttribute("x-archive-message-source");
 
 					Stanza stanza(messageElem);
 					Message message(stanza);
+					// The source role is not in the stanza DOM; without restoring
+					// it an early carbon replayed after a restart is stored as
+					// a live message and skews correction resolution.
+					if (!source.isEmpty())
+						message.setData(MDR_MESSAGE_SOURCE,source.toInt());
 
 					if (directionIn)
 						message.setTo(AStreamJid.full());
@@ -1018,6 +1025,9 @@ void MessageArchiver::savePendingMessages(const Jid &AStreamJid)
 			{
 				QDomElement messageElem = doc.documentElement().appendChild(doc.importNode(message.first.stanza().element(),true)).toElement();
 				messageElem.setAttribute("x-archive-direction-in",QVariant(message.second).toString());
+				const QVariant source = message.first.data(MDR_MESSAGE_SOURCE);
+				if (source.isValid())
+					messageElem.setAttribute("x-archive-message-source",source.toString());
 			}
 		}
 

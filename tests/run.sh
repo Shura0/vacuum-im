@@ -62,6 +62,9 @@ build_and_run rowid_order "$H/rowid_order_test.cpp" "" "" "Core Xml"
 build_and_run burst_order "$H/burst_order_test.cpp" "" "" "Core Xml"
 build_and_run muc_history_order "$H/muc_history_order_test.cpp" "" "$ROOT/src/plugins/multiuserchat" "Core Xml"
 
+echo "== archive header equality =="
+build_and_run header_equality "$H/header_equality_test.cpp" "" "" "Core Gui Widgets Xml"
+
 echo "== XEP-0280 and shutdown =="
 build_and_run carbons_security \
 	"$ROOT/src/plugins/messagecarbons/messagecarbons.cpp $H/carbons_security_test.cpp" \

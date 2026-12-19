@@ -103,7 +103,11 @@ struct IArchiveHeader
 		return engineId.toString()<AOther.engineId.toString();
 	}
 	bool operator==(const IArchiveHeader &AOther) const {
-		return with==AOther.with && start==AOther.start;
+		// Keep the equivalence used by contains() in step with operator<:
+		// per-thread collections can share a with/start pair and are distinct.
+		// The engine id is deliberately not part of it - two engines answering
+		// the same header should still collapse into one.
+		return with==AOther.with && start==AOther.start && threadId==AOther.threadId;
 	}
 	bool operator!=(const IArchiveHeader &AOther) const {
 		return !operator==(AOther);
