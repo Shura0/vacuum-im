@@ -3,9 +3,9 @@
 
 #include <QByteArray>
 #include <QImage>
-#include <QLibrary>
 #include <QObject>
 #include <QSize>
+#include "vpxloader.h"
 
 class QCamera;
 class QMediaCaptureSession;
@@ -56,7 +56,7 @@ private:
 	QMediaCaptureSession *FSession;
 	QVideoSink *FSink;
 	QTimer *FPlaceholderTimer;
-	QLibrary *FLib;
+	VpxLib *FLib;
 	alignas(16) char FCtx[8192]; //vpx_codec_ctx_t
 	alignas(16) char FCfg[1024];  //vpx_codec_enc_cfg_t
 	bool FReady;

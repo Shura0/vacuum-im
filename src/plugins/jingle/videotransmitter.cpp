@@ -118,10 +118,12 @@ bool VideoTransmitter::initialize()
 	if (FReady)
 		return true;
 
-	FLib = loadVpxLibrary(this);
-	if (!FLib)
+	FLib = new VpxLib();
+	if (!FLib->load())
 	{
 		LOG_WARNING("VideoTransmitter: libvpx is not available, video sending is disabled");
+		delete FLib;
+		FLib = nullptr;
 		return false;
 	}
 

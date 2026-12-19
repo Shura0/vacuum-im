@@ -51,10 +51,12 @@ bool VideoReceiver::initialize()
 	if (FReady)
 		return true;
 
-	FLib = loadVpxLibrary(this);
-	if (!FLib)
+	FLib = new VpxLib();
+	if (!FLib->load())
 	{
 		LOG_WARNING("VideoReceiver: libvpx is not available, incoming video is disabled");
+		delete FLib;
+		FLib = nullptr;
 		return false;
 	}
 

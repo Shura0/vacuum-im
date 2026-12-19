@@ -12,6 +12,17 @@ if (IS_ENABLED)
 	find_package(OpenSSL REQUIRED COMPONENTS SSL Crypto)
 	target_link_libraries(${PLUGIN_NAME} OpenSSL::SSL OpenSSL::Crypto)
 
+	#libvpx has no DLL on Windows: upstream only supports shared builds on
+	#ELF, OS/2 and Darwin, so vcpkg installs vpx.lib. Link it into the plugin
+	#and let VpxLib resolve the statically linked symbols.
+	if (WIN32)
+		find_library(VPX_LIBRARY NAMES vpx)
+		if (NOT VPX_LIBRARY)
+			message(FATAL_ERROR "jingle: libvpx (vpx.lib) not found; install libvpx via vcpkg or disable the plugin with -DPLUGIN_jingle=OFF")
+		endif ()
+		target_link_libraries(${PLUGIN_NAME} ${VPX_LIBRARY})
+	endif ()
+
 	# SRTP is required for encrypted media.  Some distributions ship no
 	# srtp2.pc, so fall back to a plain header/library lookup and report a
 	# clear configure error instead of failing deep in the compilation.

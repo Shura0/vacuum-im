@@ -4,7 +4,7 @@
 #include <QByteArray>
 #include <QImage>
 #include <QObject>
-#include <QLibrary>
+#include "vpxloader.h"
 
 /*
  * Minimal VP8 video receiver for Jingle RTP. libvpx is loaded at runtime (the
@@ -26,7 +26,7 @@ public:
 	bool decode(const QByteArray &AData, QImage &AOut);
 
 private:
-	QLibrary *FLib;
+	VpxLib *FLib;
 	alignas(16) char FCtx[8192]; //vpx_codec_ctx_t, allocated generously
 	bool FReady;
 };
