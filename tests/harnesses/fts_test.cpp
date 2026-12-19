@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QFile>
+#include <QSqlDatabase>
 #include <QDebug>
 #include <cstdio>
 #include "storedatabase.h"
@@ -91,6 +92,24 @@ int main(int argc, char **argv)
 	CHECK(reopened.open(path),"reopen after v5 migration");
 	hits = reopened.loadMessagesRange(stream,peer,QDateTime(),QDateTime(),Qt::AscendingOrder,50,QStringLiteral("привет"));
 	CHECK(hits.count()==5,"search index survives reopen");
+	reopened.close();
+
+	// A v5-stamped database created on a build without FTS5 has no index. The
+	// version alone cannot express that, so opening it on an FTS5 build must
+	// recreate the table and rebuild it from the existing rows.
+	{
+		QSqlDatabase raw = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),QStringLiteral("fts_drop"));
+		raw.setDatabaseName(path);
+		CHECK(raw.open(),"raw connection opens");
+		raw.exec(QStringLiteral("DROP TABLE IF EXISTS message_fts"));
+		raw.close();
+	}
+	QSqlDatabase::removeDatabase(QStringLiteral("fts_drop"));
+
+	StoreDatabase repaired;
+	CHECK(repaired.open(path),"reopen recreates a missing FTS index");
+	hits = repaired.loadMessagesRange(stream,peer,QDateTime(),QDateTime(),Qt::AscendingOrder,50,QStringLiteral("привет"));
+	CHECK(hits.count()==5,"search works after the index was rebuilt");
 
 	printf(failed ? "\n%d CHECK(S) FAILED\n" : "\nALL CHECKS PASSED\n",failed);
 	return failed ? 1 : 0;

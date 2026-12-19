@@ -233,7 +233,16 @@ bool StoreDatabase::createSchema()
 			}
 		}
 	}
-	if (currentVersion < 5 && FFts5)
+	// A database first opened on a build without FTS5 is still stamped v5, so
+	// user_version alone cannot tell whether the index exists. Check the schema
+	// itself and create/rebuild it whenever it is missing.
+	bool ftsPresent = false;
+	{
+		QSqlQuery probe(db);
+		if (probe.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_fts'") && probe.next())
+			ftsPresent = true;
+	}
+	if (FFts5 && (!ftsPresent || currentVersion < 5))
 	{
 		// v5: an external-content FTS5 index over the plaintext body. The
 		// text is not duplicated; triggers keep the index in sync with inserts,
