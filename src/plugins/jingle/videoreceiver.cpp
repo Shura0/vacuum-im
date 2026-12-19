@@ -1,6 +1,7 @@
 #include "videoreceiver.h"
 
 #include <utils/logger.h>
+#include "vpxloader.h"
 
 //The parts of the libvpx ABI used by the decoder. Declaring them locally keeps
 //the plugin buildable without libvpx-dev (only the shared library is needed).
@@ -50,12 +51,10 @@ bool VideoReceiver::initialize()
 	if (FReady)
 		return true;
 
-	FLib = new QLibrary(QStringLiteral("libvpx.so.12"), this);
-	if (!FLib->load())
+	FLib = loadVpxLibrary(this);
+	if (!FLib)
 	{
 		LOG_WARNING("VideoReceiver: libvpx is not available, incoming video is disabled");
-		delete FLib;
-		FLib = nullptr;
 		return false;
 	}
 

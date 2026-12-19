@@ -39,7 +39,7 @@ jobs:
 
       - name: Install crypto and codec libraries
         shell: pwsh
-        run: vcpkg install openssl:x64-windows libsrtp:x64-windows opus:x64-windows
+        run: vcpkg install openssl:x64-windows libsrtp:x64-windows opus:x64-windows libvpx:x64-windows
 
       - name: Configure
         shell: pwsh
@@ -83,8 +83,10 @@ jobs:
         run: |
           $dist = "$env:GITHUB_WORKSPACE/dist/vacuum"
           $vcpkgBin = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin"
-          # OpenSSL is used by omemo and jingle, libsrtp2 and Opus by jingle.
-          foreach ($pattern in 'libssl-*.dll', 'libcrypto-*.dll', '*srtp*.dll', 'opus.dll') {
+          # OpenSSL is used by omemo and jingle, libsrtp2, Opus and libvpx by
+          # jingle. libvpx is loaded at runtime by name, so vpx.dll has to sit
+          # next to vacuum.exe even though nothing imports it at link time.
+          foreach ($pattern in 'libssl-*.dll', 'libcrypto-*.dll', '*srtp*.dll', 'opus.dll', 'vpx.dll') {
             Get-ChildItem -Path $vcpkgBin -Filter $pattern -ErrorAction SilentlyContinue |
               ForEach-Object { Copy-Item -Path $_.FullName -Destination $dist -Force }
           }
@@ -115,6 +117,7 @@ jobs:
             'dist/vacuum/Qt6Multimedia.dll',
             'dist/vacuum/platforms/qwindows.dll',
             'dist/vacuum/opus.dll',
+            'dist/vacuum/vpx.dll',
             'dist/vacuum/plugins/messagestyles.dll'
           )
           foreach ($file in $required) {

@@ -1,5 +1,7 @@
 #include "videotransmitter.h"
 
+#include <cstddef>
+
 #include <QCamera>
 #include <QCameraDevice>
 #include <QColor>
@@ -14,6 +16,7 @@
 #include <utils/logger.h>
 #include <utils/options.h>
 #include <definitions/optionvalues.h>
+#include "vpxloader.h"
 
 //The small part of the libvpx encoder ABI used here. Only the shared library
 //is needed at runtime; the offsets were verified against the libvpx headers.
@@ -40,7 +43,9 @@ struct VpxCxPacket
 	int kind;
 	char pad[4];
 	void *buf;
-	unsigned long sz;
+	//vpx_codec_cx_pkt_t uses size_t: 8 bytes on both Linux x64 and Windows x64,
+	//while unsigned long is only 4 bytes on Windows (LLP64).
+	size_t sz;
 };
 
 typedef void *(*VpxVp8CxFunc)();
@@ -113,12 +118,10 @@ bool VideoTransmitter::initialize()
 	if (FReady)
 		return true;
 
-	FLib = new QLibrary(QStringLiteral("libvpx.so.12"), this);
-	if (!FLib->load())
+	FLib = loadVpxLibrary(this);
+	if (!FLib)
 	{
 		LOG_WARNING("VideoTransmitter: libvpx is not available, video sending is disabled");
-		delete FLib;
-		FLib = nullptr;
 		return false;
 	}
 
