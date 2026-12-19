@@ -334,13 +334,30 @@ QStringList Message::stableIds() const
 	QStringList ids;
 	if (!id().isEmpty())
 		ids.append(id());
-	static const char *idTags[] = {"stanza-id","origin-id"};
-	for (const char *tag : idTags)
+	// XEP-0359 ids are scoped in the wild: stanza-id by the archive ('by'),
+	// origin-id by the sending entity. Keeping only the bare value makes two
+	// unrelated deliveries with id "1" look like one message to dedup.
+	const QDomElement stanzaId = stanza().firstElement("stanza-id",NS_STANZA_ID);
+	if (!stanzaId.isNull())
 	{
-		const QString value = stanza().firstElement(QString::fromLatin1(tag),NS_STANZA_ID).attribute("id");
-		if (!value.isEmpty() && !ids.contains(value))
-			ids.append(value);
+		const QString value = stanzaId.attribute("id");
+		const QString by = stanzaId.attribute("by");
+		if (!value.isEmpty())
+			ids.append(by.isEmpty() ? value : Jid(by).bare()+"/"+value);
 	}
+	const QDomElement originId = stanza().firstElement("origin-id",NS_STANZA_ID);
+	if (!originId.isNull())
+	{
+		const QString value = originId.attribute("id");
+		if (!value.isEmpty())
+		{
+			const Jid sender = fromJid();
+			ids.append(sender.isValid() ? sender.full()+"/"+value : value);
+		}
+	}
+	// Keep the archive id bare: a MAM <result id> is often the original stanza
+	// id, and that shared value is exactly how a replay is deduped against the
+	// live copy. Direction and the scoped ids above reject the false matches.
 	const QString archiveId = data(MDR_MESSAGE_ARCHIVE_ID).toString();
 	if (!archiveId.isEmpty() && !ids.contains(archiveId))
 		ids.append(archiveId);

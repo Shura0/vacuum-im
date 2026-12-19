@@ -16,7 +16,8 @@ static int failed = 0;
 #define CHECK(cond,name) do { if(cond) printf("PASS  %s\n",name); else {printf("FAIL  %s\n",name); failed++;} } while(0)
 
 static Stanza carbon(bool ASent, const QString &AOuterFrom,
-	const QString &AInnerFrom, const QString &AInnerTo)
+	const QString &AInnerFrom, const QString &AInnerTo,
+	const QString &AType = QStringLiteral("chat"))
 {
 	const QString dir = ASent ? "sent" : "received";
 	const QString from = AOuterFrom.isEmpty() ? QString() : QString(" from='%1'").arg(AOuterFrom);
@@ -24,10 +25,10 @@ static Stanza carbon(bool ASent, const QString &AOuterFrom,
 		"<message xmlns='jabber:client'%1 to='me@xmp.org/home' type='chat'>"
 		  "<%2 xmlns='urn:xmpp:carbons:2'>"
 		    "<forwarded xmlns='urn:xmpp:forward:0'>"
-		      "<message xmlns='jabber:client' from='%3' to='%4' type='chat'><body>hi</body></message>"
+		      "<message xmlns='jabber:client' from='%3' to='%4' type='%5'><body>hi</body></message>"
 		    "</forwarded>"
 		  "</%2>"
-		"</message>").arg(from,dir,AInnerFrom,AInnerTo);
+		"</message>").arg(from,dir,AInnerFrom,AInnerTo,AType);
 	QDomDocument doc;
 	doc.setContent(xml,true);
 	return Stanza(doc.documentElement());
@@ -66,6 +67,15 @@ int main(int argc, char **argv)
 	CHECK(sent==2,"<sent> forwarding someone else's message is dropped");
 	w=carbon(false,"me@xmp.org","peer@xmp.org","peer@xmp.org");         FEED(w);
 	CHECK(received==1,"<received> not addressed to us is dropped");
+
+	// Groupchat carbons carry the room JID, not ours; the wrapper from check
+	// still has to hold.
+	w=carbon(true,"me@xmp.org","room@conf.example/nick","room@conf.example","groupchat"); FEED(w);
+	CHECK(sent==3,"groupchat <sent> carbon with the room JID is accepted");
+	w=carbon(false,"me@xmp.org","room@conf.example/nick","room@conf.example","groupchat"); FEED(w);
+	CHECK(received==2,"groupchat <received> carbon with the room JID is accepted");
+	w=carbon(true,"attacker@evil.org","room@conf.example/nick","room@conf.example","groupchat"); FEED(w);
+	CHECK(sent==3,"groupchat carbon from a foreign wrapper is still dropped");
 
 	printf(failed ? "\n%d CHECK(S) FAILED\n" : "\nALL CHECKS PASSED\n",failed);
 	return failed ? 1 : 0;

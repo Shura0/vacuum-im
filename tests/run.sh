@@ -82,6 +82,9 @@ build_and_run pin_oldest \
 	"$ROOT/src/plugins/chatmessagehandler/chatmessagehandler.h" \
 	"$ROOT/src/plugins/chatmessagehandler" "Core Gui Widgets Xml Network Sql Svg"
 
+echo "== OMEMO rebuild roles =="
+build_and_run omemo_roles "$H/omemo_roles_test.cpp" "" "$ROOT/src/plugins/omemo" "Core Gui Widgets Xml"
+
 echo "== edited pencil =="
 build_and_run edited_mark \
 	"$ROOT/src/plugins/messagecorrect/messagecorrect.cpp $SS $S $W $H/edited_mark_test.cpp" \

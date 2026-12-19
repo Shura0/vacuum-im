@@ -1,4 +1,5 @@
 #include "omemo.h"
+#include "omemomessageroles.h"
 
 #include <definitions/actiongroups.h>
 #include <definitions/menuicons.h>
@@ -26,6 +27,7 @@
 #include <QFileDialog>
 #include <QFile>
 #include <QFontMetricsF>
+#include <QHash>
 #include <QRegularExpression>
 #include <QUrl>
 #include <QPainter>
@@ -132,8 +134,7 @@ static void rebuildOmemoMessage(Message &AMessage, const QString &ABody)
 	const QString threadId = AMessage.threadId();
 	const QString lang = AMessage.defLang();
 	const QDateTime dateTime = AMessage.dateTime();
-	const QVariant directionData = AMessage.data(MDR_MESSAGE_DIRECTION);
-	const QVariant messageIdData = AMessage.data(MDR_MESSAGE_ID);
+	const QHash<int,QVariant> savedRoles = omemoPreservedRoles(AMessage);
 
 	// The elements are copied out of the original tree before the message is
 	// replaced: they are cloned, so the shared archive document is not touched.
@@ -160,10 +161,7 @@ static void rebuildOmemoMessage(Message &AMessage, const QString &ABody)
 	rebuilt.setDefLang(lang);
 	rebuilt.setDateTime(dateTime);
 	rebuilt.setBody(ABody);
-	if (!directionData.isNull())
-		rebuilt.setData(MDR_MESSAGE_DIRECTION,directionData);
-	if (!messageIdData.isNull())
-		rebuilt.setData(MDR_MESSAGE_ID,messageIdData);
+	rebuilt.setData(savedRoles);
 
 	for (QList<QDomNode>::const_iterator it=clearTextList.constBegin(); it!=clearTextList.constEnd(); ++it)
 		rebuilt.stanza().element().appendChild(*it);

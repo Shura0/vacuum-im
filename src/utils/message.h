@@ -77,9 +77,10 @@ public:
 	QStringList availableLangs(const QDomElement &AParent, const QString &ATagName) const;
 	QDomElement findChidByLang(const QDomElement &AParent, const QString &ATagName, const QString &ALang, const QString &ANamespace=QString()) const;
 	QDomElement addChildByLang(const QDomElement &AParent, const QString &ATagName, const QString &ALang, const QString &AText, const QString &ANamespace=QString());
-	// All stable identities of the delivery (message id, XEP-0359 ids and the
-	// XEP-0313 archive id), sorted and unique. Used for cross-source dedup and
-	// as the tie-breaker of operator< for messages sharing a timestamp.
+	// All stable identities of the delivery (message id, XEP-0359 ids scoped by
+	// their by/sender and the XEP-0313 archive id), sorted and unique. Used for
+	// cross-source dedup and as the tie-breaker of operator< for messages
+	// sharing a timestamp.
 	QStringList stableIds() const;
 	bool operator<(const Message &AOther) const;
 protected:

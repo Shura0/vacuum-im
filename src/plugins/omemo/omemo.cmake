@@ -11,6 +11,7 @@ set(SOURCES
 )
 set(HEADERS
 	omemo.h
+	omemomessageroles.h
 	omemoaccount.h
 	omemoattachments.h
 	omemocachekey.h

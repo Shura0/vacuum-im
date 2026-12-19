@@ -123,11 +123,16 @@ bool MessageCarbons::stanzaReadWrite(int AHandleId, const Jid &AStreamJid, Stanz
 			// addressed to one of them. Without this a forged <sent/> would be
 			// replayed as our own outgoing message - processMessage overwrites
 			// 'from' with our stream JID before it is shown and stored.
+			// A groupchat copy carries the room JID instead of ours (XEP-0280
+			// 6.1 says servers SHOULD NOT carbon groupchat, but some do), so the
+			// endpoint check does not apply to it; the wrapper 'from' check
+			// above still proves the copy came from our own account.
+			const bool groupChat = messageElem.attribute("type")==QStringLiteral("groupchat");
 			const Jid innerFrom(messageElem.attribute("from"));
 			const Jid innerTo(messageElem.attribute("to"));
-			const bool directionMatches = !sentElem.isNull()
+			const bool directionMatches = groupChat || (!sentElem.isNull()
 				? (innerFrom.isValid() && innerFrom.bare()==AStreamJid.bare())
-				: (innerTo.isValid() && innerTo.bare()==AStreamJid.bare());
+				: (innerTo.isValid() && innerTo.bare()==AStreamJid.bare()));
 			if (!directionMatches)
 			{
 				LOG_STRM_WARNING(AStreamJid,QString("Ignoring a message carbon with a mismatched forwarded address: from=%1, to=%2")

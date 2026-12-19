@@ -58,8 +58,17 @@
 // the canonical message comparator uses - so dedup and order agree.
 static bool isSameMessage(const Message &AMessage, const Message &AOther)
 {
-	// Any shared XEP-0359 identity is an exact match. This also covers messages
-	// that were corrected after delivery and OMEMO copies whose bodies differ
+	// An outgoing and an incoming delivery can carry the same stanza id (simple
+	// clients and bridges use sequential ids). They are never copies of one
+	// message, so never collapse them when both sides know their direction;
+	// if one side lacks the role, fall through to the id/body checks.
+	const QVariant dirA = AMessage.data(MDR_MESSAGE_DIRECTION);
+	const QVariant dirB = AOther.data(MDR_MESSAGE_DIRECTION);
+	if (dirA.isValid() && dirB.isValid() && dirA!=dirB)
+		return false;
+
+	// Any shared identity is an exact match. This also covers messages that
+	// were corrected after delivery and OMEMO copies whose bodies differ
 	// (decrypted locally, fallback text in the archive).
 	const QStringList ids = AMessage.stableIds();
 	foreach (const QString &id, ids)
