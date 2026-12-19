@@ -177,15 +177,6 @@ bool DatabaseTaskOpenDatabase::initializeDatabase(QSqlDatabase &ADatabase)
 				"  timestamp        DATETIME NOT NULL"
 				");"
 
-				"CREATE TABLE modifications ("
-				"  id               INTEGER PRIMARY KEY,"
-				"  timestamp        DATETIME NOT NULL,"
-				"  action           INTEGER NOT NULL,"
-				"  with             TEXT NOT NULL,"
-				"  start            DATETIME NOT NULL,"
-				"  version          INTEGER NOT NULL"
-				");"
-
 				"CREATE UNIQUE INDEX properties_property ON properties ("
 				"  property         ASC"
 				");"
@@ -199,15 +190,6 @@ bool DatabaseTaskOpenDatabase::initializeDatabase(QSqlDatabase &ADatabase)
 
 				"CREATE INDEX headers_start ON headers ("
 				"  start            DESC"
-				");"
-
-				"CREATE INDEX modifications_timestamp ON modifications ("
-				"  timestamp        ASC"
-				");"
-
-				"CREATE UNIQUE INDEX modifications_start_with ON modifications ("
-				"  start            ASC,"
-				"  with             ASC"
 				");"
 
 				"INSERT INTO properties(property,value) VALUES('StructureVersion','1');"
@@ -460,18 +442,11 @@ void DatabaseTaskInsertHeaders::run()
 	if (db.isOpen())
 	{
 		QSqlQuery insertQuery(db);
-		QSqlQuery modifyQuery(db);
 		if (!insertQuery.prepare(
 			"INSERT INTO headers (with_node, with_domain, with_resource, start, subject, thread, version, gateway, timestamp) " 
 			"VALUES (:with_n, :with_d, :with_r, :start, :subject, :thread, :version, :gateway, :timestamp)"))
 		{
 			setSQLError(insertQuery.lastError());
-		}
-		else if (!modifyQuery.prepare(
-			"INSERT OR REPLACE INTO modifications (timestamp, action, with, start, version) "
-			"VALUES (:timestamp, :action, :with, :start, :version)"))
-		{
-			setSQLError(modifyQuery.lastError());
 		}
 		else if (!FHeaders.isEmpty())
 		{
@@ -490,21 +465,9 @@ void DatabaseTaskInsertHeaders::run()
 				bindQueryValue(insertQuery,":gateway",FGateType);
 				bindQueryValue(insertQuery,":timestamp",timestamp);
 
-				bindQueryValue(modifyQuery,":timestamp",timestamp);
-				bindQueryValue(modifyQuery,":action",IArchiveModification::Changed);
-				bindQueryValue(modifyQuery,":with",header.with.pFull());
-				bindQueryValue(modifyQuery,":start",DateTime(header.start).toX85UTC());
-				bindQueryValue(modifyQuery,":version",header.version);
-
 				if (!insertQuery.exec())
 				{
 					setSQLError(insertQuery.lastError());
-					db.rollback();
-					return;
-				}
-				else if (!modifyQuery.exec())
-				{
-					setSQLError(modifyQuery.lastError());
 					db.rollback();
 					return;
 				}
@@ -538,7 +501,6 @@ void DatabaseTaskUpdateHeaders::run()
 	{
 		QSqlQuery updateQuery(db);
 		QSqlQuery insertQuery(db);
-		QSqlQuery modifyQuery(db);
 		if (!updateQuery.prepare(
 			"UPDATE headers SET subject=:subject, thread=:thread, version=:version, timestamp=:timestamp " 
 			"WHERE with_node=:with_n AND with_domain=:with_d AND with_resource=:with_r AND start=:start"))
@@ -550,12 +512,6 @@ void DatabaseTaskUpdateHeaders::run()
 			"VALUES (:with_n, :with_d, :with_r, :start, :subject, :thread, :version, :gateway, :timestamp)"))
 		{
 			setSQLError(insertQuery.lastError());
-		}
-		else if (!modifyQuery.prepare(
-			"INSERT OR REPLACE INTO modifications (timestamp, action, with, start, version) "
-			"VALUES (:timestamp, :action, :with, :start, :version)"))
-		{
-			setSQLError(updateQuery.lastError());
 		}
 		else if (!FHeaders.isEmpty())
 		{
@@ -572,12 +528,6 @@ void DatabaseTaskUpdateHeaders::run()
 				bindQueryValue(updateQuery,":with_d",header.with.pDomain());
 				bindQueryValue(updateQuery,":with_r",header.with.pResource());
 				bindQueryValue(updateQuery,":start",DateTime(header.start).toX85UTC());
-
-				bindQueryValue(modifyQuery,":timestamp",timestamp);
-				bindQueryValue(modifyQuery,":action",IArchiveModification::Changed);
-				bindQueryValue(modifyQuery,":with",header.with.pFull());
-				bindQueryValue(modifyQuery,":start",DateTime(header.start).toX85UTC());
-				bindQueryValue(modifyQuery,":version",header.version);
 
 				if (!updateQuery.exec())
 				{
@@ -605,12 +555,6 @@ void DatabaseTaskUpdateHeaders::run()
 							db.rollback();
 							return;
 						}
-						else if (!modifyQuery.exec())
-						{
-							setSQLError(modifyQuery.lastError());
-							db.rollback();
-							return;
-						}
 					}	
 					else
 					{
@@ -618,12 +562,6 @@ void DatabaseTaskUpdateHeaders::run()
 						db.rollback();
 						return;
 					}
-				}
-				else if (!modifyQuery.exec())
-				{
-					setSQLError(modifyQuery.lastError());
-					db.rollback();
-					return;
 				}
 			}
 			db.commit();
@@ -652,15 +590,8 @@ void DatabaseTaskRemoveHeaders::run()
 	if (db.isOpen())
 	{
 		QSqlQuery removeQuery(db);
-		QSqlQuery modifyQuery(db);
 		if (!removeQuery.prepare(
 			"DELETE FROM headers WHERE with_node=:with_n AND with_domain=:with_d AND with_resource=:with_r AND start=:start"))
-		{
-			setSQLError(removeQuery.lastError());
-		}
-		else if (!modifyQuery.prepare(
-			"INSERT OR REPLACE INTO modifications (timestamp, action, with, start, version) "
-			"VALUES (:timestamp, :action, :with, :start, :version)"))
 		{
 			setSQLError(removeQuery.lastError());
 		}
@@ -674,83 +605,14 @@ void DatabaseTaskRemoveHeaders::run()
 				bindQueryValue(removeQuery,":with_r",header.with.pResource());
 				bindQueryValue(removeQuery,":start",DateTime(header.start).toX85UTC());
 
-				bindQueryValue(modifyQuery,":timestamp",DateTime(QDateTime::currentDateTime()).toX85UTC());
-				bindQueryValue(modifyQuery,":action",IArchiveModification::Removed);
-				bindQueryValue(modifyQuery,":with",header.with.pFull());
-				bindQueryValue(modifyQuery,":start",DateTime(header.start).toX85UTC());
-				bindQueryValue(modifyQuery,":version",header.version);
-
 				if (!removeQuery.exec())
 				{
 					setSQLError(removeQuery.lastError());
 					db.rollback();
 					return;
 				}
-				else if (removeQuery.numRowsAffected()>0 && !modifyQuery.exec())
-				{
-					setSQLError(modifyQuery.lastError());
-					db.rollback();
-					return;
-				}
 			}
 			db.commit();
-		}
-	}
-	else
-	{
-		FError = XmppError(IERR_FILEARCHIVE_DATABASE_NOT_OPENED);
-	}
-}
-
-// DatabaseTaskLoadModifications
-DatabaseTaskLoadModifications::DatabaseTaskLoadModifications(const Jid &AStreamJid, const QDateTime &AStart, int ACount, const QString &ANextRef) : DatabaseTask(AStreamJid,LoadModifications)
-{
-	FStart = AStart;
-	FCount = ACount;
-	FNextRef = ANextRef;
-}
-
-IArchiveModifications DatabaseTaskLoadModifications::modifications() const
-{
-	return FModifications;
-}
-
-void DatabaseTaskLoadModifications::run()
-{
-	QSqlDatabase db = QSqlDatabase::database(databaseConnection());
-	if (db.isOpen())
-	{
-		QSqlQuery loadQuery(db);
-		if (!loadQuery.prepare("SELECT id, action, with, start, version FROM modifications WHERE id>? AND timestamp>? ORDER BY id LIMIT ?"))
-		{
-			setSQLError(loadQuery.lastError());
-		}
-		else
-		{
-			addBindQueryValue(loadQuery,FNextRef.isEmpty() ? 0 : FNextRef.toInt());
-			addBindQueryValue(loadQuery,DateTime(FStart).toX85UTC());
-			addBindQueryValue(loadQuery,FCount);
-
-			QDateTime requestTime = QDateTime::currentDateTime();
-			if (!loadQuery.exec())
-			{
-				setSQLError(loadQuery.lastError());
-			}
-			else while (loadQuery.next())
-			{
-				IArchiveModification item;
-				item.action = (IArchiveModification::ModifyAction)loadQuery.value(1).toInt();
-				item.header.engineId = QUuid(FILEMESSAGEARCHIVE_UUID);
-				item.header.with = loadQuery.value(2).toString();
-				item.header.start = DateTime(loadQuery.value(3).toString()).toLocal();
-				item.header.version = loadQuery.value(4).toInt();
-				FModifications.items.append(item);
-
-				FModifications.next = loadQuery.value(0).toString();
-			}
-
-			FModifications.isValid = !isFailed();
-			FModifications.start = !FModifications.items.isEmpty() ? FStart : requestTime;
 		}
 	}
 	else

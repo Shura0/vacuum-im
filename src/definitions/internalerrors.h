@@ -69,7 +69,6 @@
 #define IERR_HISTORY_CONVERSATION_SAVE_ERROR                 "history-conversation-save-error"
 #define IERR_HISTORY_CONVERSATION_LOAD_ERROR                 "history-conversation-load-error"
 #define IERR_HISTORY_CONVERSATION_REMOVE_ERROR               "history-conversation-remove-error"
-#define IERR_HISTORY_MODIFICATIONS_LOAD_ERROR                "history-modifications-load-error"
 
 // Registration
 #define IERR_REGISTER_UNSUPPORTED                            "register-unsupported"

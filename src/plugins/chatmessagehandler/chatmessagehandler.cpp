@@ -2,6 +2,8 @@
 #include <QActionGroup>
 #include "chatmessagehandler.h"
 
+#include <algorithm>
+
 #include <QMouseEvent>
 #include <QApplication>
 #include <QPointer>
@@ -52,14 +54,26 @@
 #define ADR_STREAM_JID            Action::DR_StreamJid
 #define ADR_CONTACT_JID           Action::DR_Parametr1
 
+// isSameMessage uses the shared Message::stableIds() - the same identity set
+// the canonical message comparator uses - so dedup and order agree.
 static bool isSameMessage(const Message &AMessage, const Message &AOther)
 {
-	// Same origin stanza id is an exact match. This also covers messages that
-	// were corrected after delivery (bridges often edit their notifications to
-	// append attachment URLs): the archive copy and the live copy differ in
-	// text and may get re-identified, but an equal id settles it immediately.
-	if (!AMessage.id().isEmpty() && !AOther.id().isEmpty() && AMessage.id()==AOther.id())
-		return true;
+	// An outgoing and an incoming delivery can carry the same stanza id (simple
+	// clients and bridges use sequential ids). They are never copies of one
+	// message, so never collapse them when both sides know their direction;
+	// if one side lacks the role, fall through to the id/body checks.
+	const QVariant dirA = AMessage.data(MDR_MESSAGE_DIRECTION);
+	const QVariant dirB = AOther.data(MDR_MESSAGE_DIRECTION);
+	if (dirA.isValid() && dirB.isValid() && dirA!=dirB)
+		return false;
+
+	// Any shared identity is an exact match. This also covers messages that
+	// were corrected after delivery and OMEMO copies whose bodies differ
+	// (decrypted locally, fallback text in the archive).
+	const QStringList ids = AMessage.stableIds();
+	foreach (const QString &id, ids)
+		if (AOther.stableIds().contains(id))
+			return true;
 
 	// Without a matching id, encrypted messages often have no readable body
 	// (or the same generic fallback body).  Do not collapse them by text: this
@@ -84,34 +98,33 @@ static bool isSameMessage(const Message &AMessage, const Message &AOther)
 static void collapseSameMessages(QList<Message> &AMessages)
 {
 	QList<Message> collapsed;
-	QSet<QString> ids;
+	QHash<QString,QList<int> > identities;
 	QHash<QString,QList<int> > bodies;
 	foreach(const Message &message, AMessages)
 	{
+		QSet<int> candidates;
+		foreach (const QString &id, message.stableIds())
+			foreach (int index, identities.value(id))
+				candidates.insert(index);
+		foreach(int index, bodies.value(message.body()))
+			candidates.insert(index);
+
 		bool duplicate = false;
-		if (!message.id().isEmpty() && ids.contains(message.id()))
+		foreach(int index, candidates)
 		{
-			duplicate = true;
-		}
-		else
-		{
-			// The content fallback of isSameMessage() requires an equal body,
-			// so only the messages with the same text can be duplicates.
-			foreach(int index, bodies.value(message.body()))
+			if (isSameMessage(collapsed.at(index),message))
 			{
-				if (isSameMessage(collapsed.at(index),message))
-				{
-					duplicate = true;
-					break;
-				}
+				duplicate = true;
+				break;
 			}
 		}
 		if (duplicate)
 			continue;
 
-		if (!message.id().isEmpty())
-			ids.insert(message.id());
-		bodies[message.body()].append(collapsed.count());
+		const int index = collapsed.count();
+		foreach (const QString &id, message.stableIds())
+			identities[id].append(index);
+		bodies[message.body()].append(index);
 		collapsed.append(message);
 	}
 	AMessages = collapsed;
@@ -129,6 +142,8 @@ ChatMessageHandler::ChatMessageHandler()
 	FRosterManager = NULL;
 	FPresenceManager = NULL;
 	FMessageArchiver = NULL;
+	FMessageStore = NULL;
+	FMessageStoreEngineId = QUuid(SQLMESSAGESTORE_UUID);
 	FRostersView = NULL;
 	FRostersModel = NULL;
 	FStatusIcons = NULL;
@@ -181,8 +196,19 @@ bool ChatMessageHandler::initConnections(IPluginManager *APluginManager, int &AI
 	{
 		FMessageProcessor = qobject_cast<IMessageProcessor *>(plugin->instance());
 		if (FMessageProcessor)
+		{
 			connect(FMessageProcessor->instance(),SIGNAL(activeStreamRemoved(const Jid &)),SLOT(onActiveStreamRemoved(const Jid &)));
 			connect(FMessageProcessor->instance(),SIGNAL(activeStreamAppended(const Jid &)),SLOT(onActiveStreamAppended(const Jid &)));
+		}
+	}
+
+	plugin = APluginManager->pluginInterface("IMessageStore").value(0,NULL);
+	if (plugin)
+	{
+		FMessageStore = qobject_cast<IMessageStore *>(plugin->instance());
+		IArchiveEngine *engine = qobject_cast<IArchiveEngine *>(plugin->instance());
+		if (engine)
+			FMessageStoreEngineId = engine->engineId();
 	}
 
 	plugin = APluginManager->pluginInterface("IMainWindowPlugin").value(0,NULL);
@@ -811,7 +837,16 @@ void ChatMessageHandler::showHistory(IMessageChatWindow *AWindow)
 		IArchiveCollectionBody history = FHistoryMessages.take(AWindow);
 		LOG_STRM_INFO(AWindow->streamJid(),QString("Chat history display, with=%1, messages=%2")
 			.arg(AWindow->contactJid().bare()).arg(history.messages.count()));
-		std::stable_sort(history.messages.begin(),history.messages.end(),qGreater<Message>());
+		FStoreOrderedHistories.remove(AWindow);
+		// Put all sources into one ascending stream and reverse it for the
+		// back-to-front rendering below. A stable sort keeps messages sharing
+		// a timestamp in their arrival order: bridges and Mastodon stamp whole
+		// batches with the same second, and a descending sort followed by the
+		// backwards print flipped those messages (the thread was shown in
+		// reverse). The store path additionally needs the ascending pass to
+		// merge its per-day collections, which arrive newest day first.
+		std::stable_sort(history.messages.begin(),history.messages.end(),qLess<Message>());
+		std::reverse(history.messages.begin(),history.messages.end());
 
 		// Remove copies of the same message that different archive engines and
 		// the live stream may both deliver.
@@ -880,6 +915,65 @@ void ChatMessageHandler::showHistory(IMessageChatWindow *AWindow)
 	}
 }
 
+// History is served from the SQL store when it already has rows for the
+// conversation: one row per message means corrections are resolved once at
+// the row level, and no file/MAM copies compete to be rendered as duplicates.
+// A chat the store has never seen still uses the old multi-engine path (which
+// also backfills the store through messagesLoaded).
+bool ChatMessageHandler::pinHistoryRequest(const Jid &AStreamJid, IArchiveRequest &ARequest) const
+{
+	// One IArchiveRequest is reused for every address of the chat window. A
+	// pin set for an earlier address must not leak into a later one: the
+	// latter would silently lose its file/MAM history. Decide from scratch.
+	ARequest.engineId = QUuid();
+	if (FMessageStore == NULL || FMessageArchiver == NULL || !FMessageStore->isReady())
+		return false;
+
+	// The engine id is matched against the engines that report ArchiveManagement:
+	// pinning to an engine that does not take part in history reads (the store
+	// reports the capability only while it is the active local backend) would
+	// leave the request with no engine at all and drop the other history too.
+	IArchiveEngine *engine = FMessageArchiver->findArchiveEngine(FMessageStoreEngineId);
+	if (engine == NULL || !engine->isCapable(AStreamJid,IArchiveEngine::ArchiveManagement))
+		return false;
+
+	if (!FMessageStore->hasMessages(AStreamJid,ARequest.with))
+		return false;
+	// A freshly opened window asks only for the last maxItems messages and has
+	// no lower bound. The MAM coverage ranges never reach "now" for a live
+	// conversation (live rows carry no server id), so a range check here would
+	// always fail and re-fetch the archive on every reopen. The store can
+	// answer such a window completely if it already holds all maxItems rows;
+	// fewer rows mean a possible hole, so let the archiver merge MAM.
+	if (!ARequest.start.isValid() && ARequest.maxItems > 0)
+	{
+		const QList<IMessageStoreRecord> tail = FMessageStore->loadMessages(
+			AStreamJid,ARequest.with,ARequest.end,ARequest.maxItems);
+		if (tail.count() < ARequest.maxItems)
+			return false;
+		ARequest.engineId = FMessageStoreEngineId;
+		return true;
+	}
+
+	// Windows with an explicit lower bound (scrolled history, catch-up) still
+	// need the coverage test: a row in the store does not mean the window is
+	// complete - a backend switch, undecryptable messages or an unfinished
+	// sync can leave holes. Without a bound, use the oldest row we hold as the
+	// effective start instead of "since epoch".
+	QDateTime from = ARequest.start;
+	if (!from.isValid())
+	{
+		from = FMessageStore->oldestMessageTime(AStreamJid,ARequest.with);
+		if (!from.isValid())
+			return false;
+	}
+	if (!FMessageStore->isCovered(AStreamJid,ARequest.with,from,ARequest.end))
+		return false;
+
+	ARequest.engineId = FMessageStoreEngineId;
+	return true;
+}
+
 void ChatMessageHandler::requestHistory(IMessageChatWindow *AWindow)
 {
 	if (FMessageArchiver && Options::node(OPV_MESSAGES_LOADHISTORY).value().toBool() && !FHistoryRequests.values().contains(AWindow))
@@ -900,12 +994,15 @@ void ChatMessageHandler::requestHistory(IMessageChatWindow *AWindow)
 		{
 			request.with = it.value();
 			request.exactmatch = !request.with.hasNode();
+			const bool pinned = pinHistoryRequest(it.key(),request);
 
 			QString reqId = FMessageArchiver->loadMessages(it.key(),request);
 			if (!reqId.isEmpty())
 			{
 				LOG_STRM_INFO(it.key(),QString("Load chat history request sent, with=%1, id=%2").arg(request.with.bare(),reqId));
 				FHistoryRequests.insert(reqId,AWindow);
+				if (pinned)
+					FPinnedHistoryRequests.insert(reqId);
 			}
 			else
 			{
@@ -937,6 +1034,7 @@ void ChatMessageHandler::requestCatchUpHistory(IMessageChatWindow *AWindow)
 			{
 				request.with = it.value();
 				request.exactmatch = !request.with.hasNode();
+				pinHistoryRequest(it.key(),request);
 
 				QString reqId = FMessageArchiver->loadMessages(it.key(),request);
 				if (!reqId.isEmpty())
@@ -1110,6 +1208,9 @@ void ChatMessageHandler::showStyledMessage(IMessageChatWindow *AWindow, const Me
 	// message editors, so the correction protocol data is taken from the
 	// stanza directly.
 	options.replacesMessageId = message.stanza().firstElement("replace",NS_MESSAGE_CORRECT).attribute("id");
+	// A store-served correction carries no <replace> (there is no target block
+	// to patch), but it still deserves the edited mark.
+	options.edited = message.data(MDR_MESSAGE_EDITED).toBool();
 	if (options.time.secsTo(FWindowStatus.value(AWindow).createTime)>HISTORY_TIME_DELTA)
 		options.type |= IMessageStyleContentOptions::TypeHistory;
 
@@ -1323,11 +1424,16 @@ void ChatMessageHandler::onWindowDestroyed()
 		if (FDestroyTimers.contains(window))
 			delete FDestroyTimers.take(window);
 
-		foreach(const QString &reqId, FHistoryRequests.keys(window))
+		const QList<QString> windowRequests = FHistoryRequests.keys(window);
+		foreach(const QString &reqId, windowRequests)
+		{
 			FHistoryRequests.remove(reqId);
+			FPinnedHistoryRequests.remove(reqId);
+		}
 		foreach(const QString &reqId, FCatchUpRequests.keys(window))
 			FCatchUpRequests.remove(reqId);
 		FHistoryMessages.remove(window);
+		FStoreOrderedHistories.remove(window);
 
 		FWindows.removeAt(FWindows.indexOf(window));
 		FWindowStatus.remove(window);
@@ -1622,6 +1728,8 @@ void ChatMessageHandler::onArchiveRequestFailed(const QString &AId, const XmppEr
 	else if (FHistoryRequests.contains(AId))
 	{
 		IMessageChatWindow *window = FHistoryRequests.take(AId);
+		// No answer will ever consume this id, so drop it with the request.
+		FPinnedHistoryRequests.remove(AId);
 		LOG_STRM_WARNING(window->streamJid(),QString("Failed to load chat history, id=%1: %2").arg(AId,AError.condition()));
 		showHistory(window);
 		showStyledStatus(window,tr("Failed to load history: %1").arg(AError.errorMessage()),true);
@@ -1641,6 +1749,19 @@ void ChatMessageHandler::onArchiveMessagesLoaded(const QString &AId, const IArch
 		IMessageChatWindow *window = FHistoryRequests.take(AId);
 		LOG_STRM_INFO(window->streamJid(),QString("Chat history loaded, id=%1").arg(AId));
 
+		// The flag means "every response merged into this window so far came from
+		// the store". A second, unpinned response (another address, or a chat the
+		// store has not seen) produces a body whose parts are ordered differently,
+		// and that must go through the timestamp sort again.
+		if (FPinnedHistoryRequests.remove(AId))
+		{
+			if (!FHistoryMessages.contains(window))
+				FStoreOrderedHistories.insert(window);
+		}
+		else
+		{
+			FStoreOrderedHistories.remove(window);
+		}
 		FHistoryMessages[window].messages += ABody.messages;
 		FHistoryMessages[window].notes.unite(ABody.notes);
 		showHistory(window);

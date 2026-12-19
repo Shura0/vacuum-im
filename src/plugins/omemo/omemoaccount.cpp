@@ -2,7 +2,9 @@
 
 #include "omemodefinitions.h"
 #include "omemoenvelope.h"
+#include "omemocachekey.h"
 #include "omemostore.h"
+#include <interfaces/imessagestore.h>
 
 #include <definitions/namespaces.h>
 #include <definitions/optionvalues.h>
@@ -24,6 +26,7 @@ OmemoAccount::OmemoAccount(Omemo *APlugin, IAccount *AAccount,
 	FAccount(AAccount),
 	FStanzaProcessor(AStanzaProcessor),
 	FPepManager(APepManager),
+	FMessageStore(nullptr),
 	FStore(nullptr),
 	FCrypto(nullptr),
 	FPepHandler(-1),
@@ -623,45 +626,83 @@ bool OmemoAccount::ensureSessions(const QString &AJid)
 	return ready;
 }
 
-void OmemoAccount::cacheMessage(const QString &AMessageId, const QByteArray &APlain)
+void OmemoAccount::cacheMessage(const QString &AMessageId, const QByteArray &APlain, const Jid &AContactJid)
 {
 	if (FStore == nullptr || AMessageId.isEmpty() || APlain.isEmpty())
 		return;
+	// omemoCacheKey() derives the contact-scoped key of the entry. A bare id
+	// without a peer yields no key and is not cached at all: nobody could read
+	// it back scoped, and an unscoped entry is exactly the cross-contact leak
+	// the scoping exists to prevent.
+	const QString key = omemoCacheKey(AMessageId,AContactJid);
+	if (key.isEmpty())
+		return;
 	OmemoStore::Data &data = FStore->data();
-	data.messageCache.insert(AMessageId,APlain);
+	data.messageCache.insert(key,APlain);
 	while (data.messageCache.size() > 6000)
 		data.messageCache.erase(data.messageCache.begin());
-	FStore->markDirty();
-	// The cached body is not security state (the ratchet sessions are
-	// persisted synchronously by the crypto), so its store write is coalesced:
-	// one message caches its id, the payload key and seven peer+time keys, and
-	// flushing on every one of them rewrote the whole encrypted store inside
-	// the send/display path. A losing flush only costs a later archive copy
-	// re-decryption attempt, never the message keys.
-	scheduleStoreFlush();
+	// The plaintext cache is not persisted anymore: the SQL message store
+	// keeps the decrypted bodies across restarts (cachedMessage reads it
+	// through), so the encrypted OMEMO store stays at its key-material size.
 }
 
-void OmemoAccount::scheduleStoreFlush()
+void OmemoAccount::setMessageStore(IMessageStore *AStore)
 {
-	if (FCacheFlushScheduled)
-		return;
-	FCacheFlushScheduled = true;
-	QTimer::singleShot(0,this,[this]() {
-		FCacheFlushScheduled = false;
-		if (FCrypto != nullptr)
-			FCrypto->flush();
-	});
+	FMessageStore = AStore;
 }
 
-bool OmemoAccount::cachedMessage(const QString &AMessageId, QByteArray &APlain) const
+bool OmemoAccount::cachedMessage(const QString &AMessageId, QByteArray &APlain, const Jid &AContactJid) const
 {
-	if (FStore == nullptr || AMessageId.isEmpty())
+	APlain.clear();
+	if (AMessageId.isEmpty())
 		return false;
-	QHash<QString, QByteArray>::const_iterator it = FStore->data().messageCache.constFind(AMessageId);
-	if (it == FStore->data().messageCache.constEnd())
-		return false;
-	APlain = it.value();
-	return !APlain.isEmpty();
+	if (FStore != nullptr)
+	{
+		// The in-memory tier honours the same contact scope as the store
+		// read-through below: a bare id is only looked up under its
+		// "cid:peer#id" key, so one conversation can never recover another's
+		// cached plaintext. A bare id without a peer skips this tier and keeps
+		// the account-wide store fallback.
+		const QString key = omemoCacheKey(AMessageId,AContactJid);
+		if (!key.isEmpty())
+		{
+			QHash<QString, QByteArray>::const_iterator it = FStore->data().messageCache.constFind(key);
+			if (it != FStore->data().messageCache.constEnd() && !it.value().isEmpty())
+			{
+				APlain = it.value();
+				return true;
+			}
+		}
+	}
+	// Read-through to the persistent store for the copies that arrive after a
+	// restart, before the session cache has seen the message. The keys carry a
+	// scheme: bare ids match the store identities (origin, archive, payload
+	// hash), "time:peer#secs" matches by the +-3 s stamp window.
+	if (FMessageStore != nullptr && FMessageStore->isReady())
+	{
+		IMessageStoreRecord record;
+		bool found = false;
+		if (AMessageId.startsWith(QLatin1String("time:")))
+		{
+			const QString rest = AMessageId.mid(5);
+			const int sep = rest.lastIndexOf(QLatin1Char('#'));
+			if (sep > 0)
+				found = FMessageStore->findMessageByTime(FStreamJid,Jid(rest.left(sep)),
+					rest.mid(sep+1).toLongLong(),record);
+		}
+		else if (AMessageId.startsWith(QLatin1String("payload:")))
+			found = FMessageStore->findMessage(FStreamJid,AMessageId.mid(8),record);
+		else
+			found = AContactJid.isValid()
+				? FMessageStore->findMessage(FStreamJid,AContactJid,AMessageId,record)
+				: FMessageStore->findMessage(FStreamJid,AMessageId,record);
+		if (found)
+		{
+			APlain = record.body.toUtf8();
+			return !APlain.isEmpty();
+		}
+	}
+	return false;
 }
 
 bool OmemoAccount::ensureSelfSession(QString *AError)

@@ -8,6 +8,7 @@
 #include <interfaces/istanzaprocessor.h>
 #include <interfaces/iservicediscovery.h>
 #include <interfaces/imessageprocessor.h>
+#include <interfaces/imessagearchiver.h>
 
 class MessageCarbons : 
 	public QObject,
@@ -52,6 +53,7 @@ private:
 	IServiceDiscovery *FDiscovery;
 	IStanzaProcessor *FStanzaProcessor;
 	IMessageProcessor *FMessageProcessor;
+	IMessageArchiver *FMessageArchiver;
 private:
 	QMap<Jid,int> FSHIForwards;
 	QList<QString> FEnableRequests;

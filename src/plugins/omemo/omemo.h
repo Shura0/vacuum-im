@@ -14,6 +14,7 @@
 #include <interfaces/imessagestylemanager.h>
 #include <interfaces/imessageprocessor.h>
 #include <interfaces/imessagewidgets.h>
+#include <interfaces/imessagestore.h>
 #include <interfaces/ioptionsmanager.h>
 #include <interfaces/ipluginmanager.h>
 #include <interfaces/ipepmanager.h>
@@ -195,6 +196,7 @@ private:
 	IMessageProcessor *FMessageProcessor;
 	IMessageWidgets *FMessageWidgets;
 	IOptionsManager *FOptionsManager;
+	IMessageStore *FMessageStore;
 	OmemoAttachments *FAttachments;
 	IMessageDocumentContextManager *FMessageContextManager;
 	// True when the image viewer renders provider urls in its galleries;

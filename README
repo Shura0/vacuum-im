@@ -39,6 +39,18 @@ Main Features
   * Voice calls over Jingle (XEP-0166/0167/0176/0320) with Jingle Message Initiation (XEP-0353), so a call rings on all devices of the contact and stops ringing on the other devices of your own account as soon as one of them answers or declines, with STUN/TURN NAT traversal, ICE restart, XEP-0215 server discovery, a ringtone for incoming calls, a dial tone for outgoing ones, a call-ended tone, separate voice/video call actions in the roster menu and chat windows, and acoustic echo cancellation through WebRTC AudioProcessing, and microphone/speaker selection on the Calls page; two-way VP8 video and screen sharing (xdg-desktop-portal/GStreamer), with adaptive quality, in development; optional AEC and screen-sharing dependencies degrade gracefully
 
 
+Local history
+-------------
+  Two exclusive local backends are selectable on the History options page:
+  "SQL" (default) keeps one decrypted message per SQLite row in
+  <profile>/messages.db, with full-text search (FTS5), MAM coverage tracking
+  and batched writes in a background thread; "XML" keeps the classic dated
+  collection files. The active backend is the source of truth for chat
+  history; the other one is dormant. Live messages, carbons and MAM replays
+  all arrive through a single inbox, are deduplicated and resolved for
+  XEP-0308 corrections before being stored. Old SQL rows can be pruned with
+  "Keep local history for" (0 keeps everything).
+
 Portable Version
 ----------------
   To make Vacuum-IM portable just create folder VacuumIM (for Windows)

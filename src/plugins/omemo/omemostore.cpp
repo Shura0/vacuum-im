@@ -1,5 +1,7 @@
 #include "omemostore.h"
 
+#include "omemocachekey.h"
+
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -431,11 +433,10 @@ QByteArray OmemoStore::serialize() const
 		strictChats.append(jid);
 	root.insert(QStringLiteral("strictChats"),strictChats);
 
-	QJsonObject messageCache;
-	for (QHash<QString, QByteArray>::const_iterator it=FData.messageCache.constBegin();
-		it!=FData.messageCache.constEnd(); ++it)
-		messageCache.insert(it.key(),encode(it.value()));
-	root.insert(QStringLiteral("messageCache"),messageCache);
+	// The plaintext message cache is not serialized anymore (since the SQL
+	// message store keeps the decrypted bodies and cachedMessage() reads
+	// through to it); deserialize() still accepts the section from older
+	// files, and the first save of this version drops it and shrinks the blob.
 
 	// Introduced in version 2. Attachment keys and thumbnails are as secret as
 	// the message plaintext, so they live inside the same encrypted blob.
@@ -554,11 +555,18 @@ bool OmemoStore::deserialize(const QByteArray &APayload)
 	}
 
 	const QJsonObject messageCache = root.value(QStringLiteral("messageCache")).toObject();
+	// Migration path: older store files still contain the plaintext cache
+	// section; it is loaded for this session and never written back. Only the
+	// self-scoped keys ("time:", "payload:") can still be read: bare stanza
+	// ids were per-conversation all along, and the in-memory lookup is
+	// contact-scoped now (omemoCacheKey), so loading them would only occupy
+	// the cache.
 	for (QJsonObject::const_iterator it=messageCache.constBegin(); it!=messageCache.constEnd(); ++it)
 	{
+		const QString key = it.key();
 		const QByteArray plain = decode(it.value().toString());
-		if (!it.key().isEmpty() && !plain.isEmpty())
-			data.messageCache.insert(it.key(),plain);
+		if (!key.isEmpty() && !plain.isEmpty() && !omemoCacheKey(key,Jid::null).isEmpty())
+			data.messageCache.insert(key,plain);
 	}
 
 	if (version >= 2)

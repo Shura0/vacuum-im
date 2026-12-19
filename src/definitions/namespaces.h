@@ -66,12 +66,6 @@
 
 #define NS_COMMANDS                             "http://jabber.org/protocol/commands"
 
-#define NS_ARCHIVE                              "urn:xmpp:archive"
-#define NS_ARCHIVE_AUTO                         "urn:xmpp:archive:auto"
-#define NS_ARCHIVE_MANAGE                       "urn:xmpp:archive:manage"
-#define NS_ARCHIVE_MANUAL                       "urn:xmpp:archive:manual"
-#define NS_ARCHIVE_PREF                         "urn:xmpp:archive:pref"
-
 #define NS_RESULTSET                            "http://jabber.org/protocol/rsm"
 
 #define NS_FEATURENEG                           "http://jabber.org/protocol/feature-neg"
@@ -105,6 +99,7 @@
 #define NS_MESSAGE_RECEIPTS                      "urn:xmpp:receipts"
 #define NS_MESSAGE_MARKERS                       "urn:xmpp:chat-markers:0"
 #define NS_MESSAGE_CORRECT                       "urn:xmpp:message-correct:0"
+#define NS_OMEMO_STATUS                          "urn:vacuum:omemo"
 #define NS_MESSAGE_MARKUP                        "urn:xmpp:markup:0"
 #define NS_MESSAGE_REACTIONS                     "urn:xmpp:reactions:0"
 #define NS_MESSAGE_DISPLAYED_SYNC                "urn:xmpp:mds:displayed:0"

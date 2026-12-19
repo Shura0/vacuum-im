@@ -151,6 +151,11 @@ protected slots:
 	void onRosterActiveChanged(IRoster *ARoster, bool AActive);
 	void onRosterStreamJidChanged(IRoster *ARoster, const Jid &ABefore);
 private:
+	// The engine id of the active local backend: the SQL store by default,
+	// the file archive while the store is switched off on the History options
+	// page. Annull when no local backend is capable.
+	QUuid localEngineId() const;
+private:
 	Ui::ArchiveViewWindowClass ui;
 private:
 	IMessageArchiver *FArchiver;

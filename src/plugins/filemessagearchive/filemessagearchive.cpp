@@ -11,6 +11,7 @@
 #include <definitions/internalerrors.h>
 #include <definitions/archivecapabilityorders.h>
 #include <definitions/filearchivedatabaseproperties.h>
+#include <definitions/messagestoredefs.h>
 #include <utils/options.h>
 #include <utils/logger.h>
 
@@ -105,6 +106,7 @@ bool FileMessageArchive::initConnections(IPluginManager *APluginManager, int &AI
 	}
 
 	connect(Options::instance(),SIGNAL(optionsOpened()),SLOT(onOptionsOpened()));
+	connect(Options::instance(),SIGNAL(optionsChanged(const OptionsNode &)),SLOT(onOptionsChanged(const OptionsNode &)));
 
 	return FArchiver!=NULL;
 }
@@ -152,7 +154,8 @@ QString FileMessageArchive::engineName() const
 
 QString FileMessageArchive::engineDescription() const
 {
-	return tr("History of conversations is stored in local files");
+	return tr("History of conversations stored as local XML collection files. "
+		"Active only for the XML choice of Local store format.");
 }
 
 IOptionsDialogWidget *FileMessageArchive::engineSettingsWidget(QWidget *AParent)
@@ -162,14 +165,19 @@ IOptionsDialogWidget *FileMessageArchive::engineSettingsWidget(QWidget *AParent)
 
 quint32 FileMessageArchive::capabilities(const Jid &AStreamJid) const
 {
+	// The SQL store is the default local backend and the only one while it is
+	// enabled: the file archive yields all of its capabilities until the store
+	// is switched off on the History options page (its own checkbox must stay
+	// on, otherwise no local backend is active at all).
+	if (!fileBackendActive())
+		return 0;
+
 	int caps = 0;
 	if (AStreamJid.isValid())
 	{
 		caps = ArchiveManagement|FullTextSearch;
 		if (FArchiver->isReady(AStreamJid))
 			caps |= DirectArchiving|ManualArchiving;
-		if (isDatabaseReady(AStreamJid))
-			caps |= ArchiveReplication;
 	}
 	return caps;
 }
@@ -192,8 +200,6 @@ int FileMessageArchive::capabilityOrder(quint32 ACapability, const Jid &AStreamJ
 			return ACO_MANUAL_FILEARCHIVE;
 		case ArchiveManagement:
 			return ACO_MANAGE_FILEARCHIVE;
-		case ArchiveReplication:
-			return ACO_REPLICATION_FILEARCHIVE;
 		case FullTextSearch:
 			return ACO_SEARCH_FILEARCHIVE;
 		default:
@@ -352,32 +358,6 @@ QString FileMessageArchive::removeCollections(const Jid &AStreamJid, const IArch
 	else
 	{
 		LOG_STRM_ERROR(AStreamJid,"Failed to remove collections: Not capable");
-	}
-	return QString();
-}
-
-QString FileMessageArchive::loadModifications(const Jid &AStreamJid, const QDateTime &AStart, int ACount, const QString &ANextRef)
-{
-	if (isCapable(AStreamJid,ArchiveReplication) && AStart.isValid() && ACount>0)
-	{
-		FileTaskLoadModifications *task = new FileTaskLoadModifications(this,AStreamJid,AStart,ACount,ANextRef);
-		if (FFileWorker->startTask(task))
-		{
-			LOG_STRM_DEBUG(AStreamJid,QString("Load modifications task started, id=%1").arg(task->taskId()));
-			return task->taskId();
-		}
-		else
-		{
-			LOG_STRM_WARNING(AStreamJid,"Failed to load modifications: Task not started");
-		}
-	}
-	else if (!isCapable(AStreamJid,ArchiveReplication))
-	{
-		LOG_STRM_ERROR(AStreamJid,"Failed to load modifications: Not capable");
-	}
-	else
-	{
-		REPORT_ERROR("Failed to load modifications: Invalid params");
 	}
 	return QString();
 }
@@ -699,7 +679,7 @@ IArchiveHeader FileMessageArchive::saveFileCollection(const Jid &AStreamJid, con
 			file.write(doc.toByteArray());
 			file.close();
 
-			saveModification(AStreamJid,collection.header,IArchiveModification::Changed);
+			updateDatabaseHeaders(AStreamJid,collection.header,false);
 			return collection.header;
 		}
 		else
@@ -725,7 +705,7 @@ bool FileMessageArchive::removeFileCollection(const Jid &AStreamJid, const IArch
 			removeFileWriter(findFileWriter(AStreamJid,AHeader));
 			if (QFile::remove(filePath))
 			{
-				saveModification(AStreamJid,AHeader,IArchiveModification::Removed);
+				updateDatabaseHeaders(AStreamJid,AHeader,true);
 				return true;
 			}
 			else
@@ -899,31 +879,6 @@ QList<IArchiveHeader> FileMessageArchive::loadDatabaseHeaders(const Jid &AStream
 		REPORT_ERROR("Failed to load database headers: Database not ready");
 	}
 	return headers;
-}
-
-IArchiveModifications FileMessageArchive::loadDatabaseModifications(const Jid &AStreamJid, const QDateTime &AStart, int ACount, const QString &ANextRef) const
-{
-	IArchiveModifications modifs;
-	if (isDatabaseReady(AStreamJid) && AStart.isValid() && ACount>0)
-	{
-		DatabaseTaskLoadModifications *task = new DatabaseTaskLoadModifications(AStreamJid,AStart,ACount,ANextRef);
-		if (FDatabaseWorker->execTask(task) && !task->isFailed())
-			modifs = task->modifications();
-		else if (task->isFailed())
-			LOG_STRM_ERROR(AStreamJid,QString("Failed to load database modifications: %1").arg(task->error().condition()));
-		else
-			LOG_STRM_WARNING(AStreamJid,QString("Failed to load database modifications: Task not started"));
-		delete task;
-	}
-	else if (!isDatabaseReady(AStreamJid))
-	{
-		REPORT_ERROR("Failed to load database modification: Database not ready");
-	}
-	else
-	{
-		REPORT_ERROR("Failed to load database modification: Invalid params");
-	}
-	return modifs;
 }
 
 void FileMessageArchive::loadGatewayTypes()
@@ -1170,48 +1125,28 @@ bool FileMessageArchive::checkRequestFile(const QString &AFileName, const IArchi
 	return false;
 }
 
-bool FileMessageArchive::saveModification(const Jid &AStreamJid, const IArchiveHeader &AHeader, IArchiveModification::ModifyAction AAction)
+bool FileMessageArchive::updateDatabaseHeaders(const Jid &AStreamJid, const IArchiveHeader &AHeader, bool ARemove)
 {
-	bool saved = false;
-	if (FDatabaseProperties.contains(AStreamJid.bare()) && AHeader.with.isValid() && AHeader.start.isValid())
+	if (!FDatabaseProperties.contains(AStreamJid.bare()))
 	{
-		if (AAction == IArchiveModification::Removed)
-		{
-			DatabaseTaskRemoveHeaders *task = new DatabaseTaskRemoveHeaders(AStreamJid,QList<IArchiveHeader>() << AHeader);
-			if (FDatabaseWorker->execTask(task) && !task->isFailed())
-				saved = true;
-			else if (task->isFailed())
-				LOG_STRM_ERROR(AStreamJid,QString("Failed to save modification: %1").arg(task->error().condition()));
-			else
-				LOG_STRM_WARNING(AStreamJid,QString("Failed to save modification: Task not started"));
-			delete task;
-		}
-		else
-		{
-			DatabaseTaskUpdateHeaders *task = new DatabaseTaskUpdateHeaders(AStreamJid,QList<IArchiveHeader>() << AHeader,true,contactGateType(AHeader.with));
-			if (FDatabaseWorker->execTask(task) && !task->isFailed())
-				saved = true;
-			else if (task->isFailed())
-				LOG_STRM_ERROR(AStreamJid,QString("Failed to save modification: %1").arg(task->error().condition()));
-			else
-				LOG_STRM_WARNING(AStreamJid,QString("Failed to save modification: Task not started"));
-			delete task;
-		}
+		REPORT_ERROR("Failed to update the file archive headers: Database not ready");
+		return false;
 	}
-	else if (!FDatabaseProperties.contains(AStreamJid.bare()))
+	if (!AHeader.with.isValid() || !AHeader.start.isValid())
 	{
-		REPORT_ERROR("Failed to save modification: Database not ready");
-	}
-	else
-	{
-		REPORT_ERROR("Failed to save modification: Invalid params");
+		REPORT_ERROR("Failed to update the file archive headers: Invalid params");
+		return false;
 	}
 
-	if (AAction == IArchiveModification::Changed)
-		emit fileCollectionChanged(AStreamJid,AHeader);
-	else if (AAction == IArchiveModification::Removed)
-		emit fileCollectionRemoved(AStreamJid,AHeader);
-
+	DatabaseTask *task = ARemove
+		? static_cast<DatabaseTask *>(new DatabaseTaskRemoveHeaders(AStreamJid,QList<IArchiveHeader>() << AHeader))
+		: static_cast<DatabaseTask *>(new DatabaseTaskUpdateHeaders(AStreamJid,QList<IArchiveHeader>() << AHeader,true,contactGateType(AHeader.with)));
+	const bool saved = FDatabaseWorker->execTask(task) && !task->isFailed();
+	if (task->isFailed())
+		LOG_STRM_ERROR(AStreamJid,QString("Failed to update the file archive headers: %1").arg(task->error().condition()));
+	else if (!saved)
+		LOG_STRM_WARNING(AStreamJid,"Failed to update the file archive headers: Task not started");
+	delete task;
 	return saved;
 }
 
@@ -1276,7 +1211,7 @@ void FileMessageArchive::removeFileWriter(FileWriter *AWriter)
 		FWritingFiles.remove(AWriter->fileName());
 		FFileWriters[AWriter->streamJid()].remove(AWriter->header().with,AWriter);
 		if (AWriter->messagesCount() > 0)
-			saveModification(AWriter->streamJid(),AWriter->header(),IArchiveModification::Changed);
+			updateDatabaseHeaders(AWriter->streamJid(),AWriter->header(),false);
 		else
 			QFile::remove(AWriter->fileName());
 	}
@@ -1300,9 +1235,6 @@ void FileMessageArchive::onFileTaskFinished(FileTask *ATask)
 			break;
 		case FileTask::RemoveCollections:
 			emit collectionsRemoved(ATask->taskId(),static_cast<FileTaskRemoveCollection *>(ATask)->archiveRequest());
-			break;
-		case FileTask::LoadModifications:
-			emit modificationsLoaded(ATask->taskId(),static_cast<FileTaskLoadModifications *>(ATask)->archiveModifications());
 			break;
 		}
 	}
@@ -1412,11 +1344,45 @@ void FileMessageArchive::onOptionsClosed()
 	FArchiveHomePath = FPluginManager->homePath();
 }
 
+void FileMessageArchive::onOptionsChanged(const OptionsNode &ANode)
+{
+	// The local backend switch on the History options page: when XML is
+	// selected mid-session the file archive becomes the local backend at once,
+	// and its collection database must be open for the active accounts for
+	// the reads to work before the next reconnect.
+	const QString path = ANode.cleanPath();
+	if ((path==OPV_HISTORY_LOCALSTORE || path==OPV_HISTORY_LOCALFORMAT)
+		&& fileBackendActive() && FAccountManager!=NULL)
+	{
+		foreach(IAccount *account, FAccountManager->accounts())
+		{
+			if (account->isActive() && !FDatabaseProperties.contains(account->streamJid().bare()))
+				onAccountActiveChanged(account,true);
+		}
+	}
+}
+
+bool FileMessageArchive::fileBackendActive() const
+{
+	// The two History settings select the local backend: SQL for the store
+	// (the default), XML for this archive, and no local backend at all when
+	// "Local store" is unchecked.
+	return Options::node(OPV_HISTORY_LOCALSTORE).value().toBool()
+		&& Options::node(OPV_HISTORY_LOCALFORMAT).value().toString()=="xml";
+}
+
 void FileMessageArchive::onAccountActiveChanged(IAccount *AAccount, bool AActive)
 {
 	Jid bareStreamJid = AAccount->streamJid().bare();
 	if (AActive && !FDatabaseProperties.contains(bareStreamJid))
 	{
+		// Opening the collection database makes no sense while the file
+		// archive is not the active local backend.
+		if (!fileBackendActive())
+		{
+			LOG_STRM_DEBUG(AAccount->streamJid(),"File archive is dormant, skipping the database open");
+			return;
+		}
 		DatabaseTaskOpenDatabase *task = new DatabaseTaskOpenDatabase(bareStreamJid,databaseArchiveFile(bareStreamJid));
 		if (FDatabaseWorker->startTask(task))
 		{

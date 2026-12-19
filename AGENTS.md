@@ -70,6 +70,44 @@ build/                  Local CMake build tree (git-ignored; contains scratch lo
   → `socksstreams` → `starttls` / `saslauth` / `sessionnegotiation` /
   `compress`; stream features are pluggable.
 
+## Message history and local storage
+
+- **One local backend at a time**: the History options page has a single
+  "Local store" switch plus a format selector. `sql` → `sqlmessagestore`
+  (default, `<profile>/messages.db`), `xml` → `filemessagearchive`;
+  `OPV_HISTORY_LOCALFORMAT` decides which engine claims
+  `DirectArchiving`/`ArchiveManagement`/`FullTextSearch`. The dormant engine
+  returns no capabilities.
+- **Convention: the local store is the source of truth, the XML archive is an
+  export/mirror.** In `sql` mode `filemessagearchive` sleeps; in `xml` mode it
+  owns the writes. XEP-0136 machinery (ArchiveReplicator, modification log,
+  auto-save prefs) was removed — do not reintroduce it.
+- **Single inbox**: every delivery — live stanza, XEP-0280 carbon, MAM replay,
+  catch-up — enters through `MessageArchiver::submitMessage()` with
+  `MDR_MESSAGE_SOURCE` set. There is exactly one write path; do not add new
+  store write hooks.
+- **Identity**: the origin id (`Message::id()`) is primary; XEP-0359
+  `stanza-id`/`origin-id` and the MAM result id are fallbacks. `Message::stableIds()`
+  is the shared identity set for both dedup and ordering. Store dedup is by
+  unique indexes `(account,contact,stanza_id)` and `(account,contact,server_id)`
+  with `INSERT OR IGNORE`; display dedup is `collapseSameMessages()`.
+- **Ordering**: one canonical comparator — `dateTime` → `stableIds()` (the
+  store row id first, so messages sharing a second keep their arrival order)
+  → body. All sorts are `std::stable_sort`; internal pipeline order is
+  ascending, direction is applied only when rendering. Do not add a second
+  sort convention.
+- **Corrections**: resolved at the row level (one visible row per chain, the
+  edit keeps the original timestamp). Store rows deliberately carry no
+  `<replace>` — the pencil is drawn from `IMessageStyleContentOptions::edited`.
+- **Store I/O**: `StoreDatabase` owns the WAL connection; `StoreWriter` owns a
+  second connection in its own thread and commits queued batches. `waitWrites()`
+  is the only read barrier. FTS5 index `message_fts` (external content,
+  `unicode61 remove_diacritics 2`), LIKE fallback, hidden rows filtered by a
+  join. Chat reads are pinned to the store only when its `mam_range` coverage
+  covers the window; uncovered windows merge MAM. Long reads are paged into
+  1000-row collections instead of being cut off. Retention is configurable in
+  days (`OPV_HISTORY_RETENTION_DAYS`, 0 = keep all); exit checkpoints WAL.
+
 ## Build
 
 Only **CMake** is supported (qmake `.pro`/`.pri` files were removed).
@@ -133,10 +171,12 @@ Outputs land in `build/plugins/*.so` and `build/` (loader). Plugins install to
   reading them in `startPlugin()` races (vimplugin does it in
   `onOptionsOpened()`, like shortcutmanager).
 
-- Current branch: **`qt6`** — the in-progress Qt 5 → Qt 6 migration, 9 commits
-  ahead of / 2 behind `master`. Contains `src/utils/qtcompat.h` and per-file
-  Qt6 signal/slot renames. CI config references
-  `/home/shura/.opencode/plan/qt6-migration.md`.
+- Current branch: **`new-history`** — the message-handling refactoring:
+  exclusive local backend, single inbox, row-level corrections, origin-id
+  identity, unified ordering, async store writer, FTS5, coverage-based pinning
+  and paging. All commits are local (not pushed). Base: `7774992b`.
+  The earlier `qt6` branch carried the Qt 5 → Qt 6 migration; `src/utils/qtcompat.h`
+  and the per-file Qt6 signal/slot renames remain in the tree.
 - Other local branches: `master`, `imageviewer-plugin`, `fixed-crash`,
   `fixed-crush`. Remote `origin/dev_*` branches host feature work.
 - `build/` holds many migration scratch artifacts (`qt6-*.log`, `install-qt6*`,

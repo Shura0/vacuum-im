@@ -16,6 +16,7 @@
 #include "omemocrypto.h"
 
 class Omemo;
+class IMessageStore;
 class OmemoStore;
 
 // Per-account OMEMO state: encrypted store, Signal sessions, PEP device list
@@ -92,8 +93,24 @@ public:
 	void fetchDeviceBundles(const QString &AJid);
 
 	bool ensureSelfSession(QString *AError = nullptr);
-	void cacheMessage(const QString &AMessageId, const QByteArray &APlain);
-	bool cachedMessage(const QString &AMessageId, QByteArray &APlain) const;
+	// AContactJid scopes the in-memory cache key of a bare stanza id (the
+	// derivation lives in omemocachekey.h): stanza ids repeat across
+	// conversations, so an unscoped entry could be read by another peer's
+	// recovery. A bare id without a peer is not cached at all. Payload hashes
+	// and "time:" keys carry their own scope and ignore the contact.
+	void cacheMessage(const QString &AMessageId, const QByteArray &APlain,
+		const Jid &AContactJid = Jid::null);
+	// The SQL message store is consulted when the in-session cache misses:
+	// archive copies of OMEMO messages reloaded after a restart recover their
+	// plaintext from the persisted store rows instead of the (no longer
+	// persisted) plaintext cache of the encrypted store.
+	void setMessageStore(IMessageStore *AStore);
+	// AContactJid scopes both the in-memory tier and the store read-through of
+	// bare ids: stanza ids repeat across conversations, so an account-wide
+	// match can return another peer's plaintext. Payload hashes and "time:"
+	// keys carry their own scope.
+	bool cachedMessage(const QString &AMessageId, QByteArray &APlain,
+		const Jid &AContactJid = Jid::null) const;
 	bool encryptMessage(const QString &ATargetJid, const QByteArray &APlain,
 		QDomElement &AEncrypted, QString *AError = nullptr);
 	bool decryptMessage(const QString &ASenderJid, const QDomElement &AEncrypted,
@@ -148,20 +165,19 @@ private:
 	bool isOwnJid(const QString &AJid) const;
 
 private:
-	void scheduleStoreFlush(); // PERF: coalesced cache-write flush
 
 private:
 	Omemo *FPlugin;
 	IAccount *FAccount;
 	IStanzaProcessor *FStanzaProcessor;
 	IPEPManager *FPepManager;
+	IMessageStore *FMessageStore;
 	Jid FStreamJid;
 	QString FStorePath;
 	OmemoStore *FStore;
 	OmemoCrypto *FCrypto;
 	int FPepHandler;
 	bool FStarted;
-	bool FCacheFlushScheduled = false;
 
 	QHash<QString, QList<quint32> > FDeviceLists;
 	QHash<QString, qint64> FDeviceListTimes;

@@ -25,13 +25,6 @@
 #define OHO_ACCOUNTS_PARAMS_CONNECTION            300
 #  define OWO_ACCOUNTS_PARAMS_CONNECTION          310
 
-//Node = ON_ACCOUNTS.[id].History
-#define OHO_ACCOUNTS_HISTORY_REPLICATION          300
-#  define OWO_ACCOUNTS_HISTORY_REPLICATION        310
-#  define OWO_ACCOUNTS_HISTORY_DUPLICATION        320
-#define OHO_ACCOUNTS_HISTORY_SERVERSETTINGS       500
-#  define OWO_ACCOUNTS_HISTORY_SERVERSETTINGS     510
-
 //Node = ON_ACCOUNTS.[id].Omemo
 #define OHO_ACCOUNTS_OMEMO_SETTINGS               100
 #  define OWO_ACCOUNTS_OMEMO_LABEL                110
@@ -106,10 +99,14 @@
 #define   OWO_CONFERENCES_USERVIEWMODE            390
 
 // ON_HISTORY
-#define OHO_HISORY_ENGINES                        300
-#define   OWO_HISORY_ENGINE                       310
-#define OHO_HISTORY_ENGINNAME                     500
-#define   OWO_HISTORY_ENGINESETTINGS              505
+#define OWO_HISTORY_LOCALSTORE                        100
+#define   OWO_HISTORY_LOCALFORMAT                    110
+#define   OWO_HISTORY_XMLSETTINGS                    120
+#define   OWO_HISTORY_RETENTION                      130
+#define OHO_HISORY_ENGINES                            300
+#define   OWO_HISORY_ENGINE                           310
+#define OHO_HISTORY_ENGINNAME                         500
+#define   OWO_HISTORY_ENGINESETTINGS                  505
 
 //Node = ON_STATUSITEMS
 #define OHO_AUTOSTATUS                            100

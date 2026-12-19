@@ -1,11 +1,15 @@
 #include <QActionGroup>
+#include <QComboBox>
+#include <QSpinBox>
 #include <utils/qtcompat.h>
 #include "messagearchiver.h"
 
+#include <algorithm>
 #include <QDir>
 #include <QFile>
 #include <definitions/resources.h>
 #include <definitions/menuicons.h>
+#include <definitions/messagestoredefs.h>
 #include <definitions/shortcuts.h>
 #include <definitions/namespaces.h>
 #include <definitions/actiongroups.h>
@@ -16,6 +20,7 @@
 #include <definitions/optionnodeorders.h>
 #include <definitions/optionwidgetorders.h>
 #include <definitions/messagedataroles.h>
+#include <definitions/messagesources.h>
 #include <definitions/rosterindexkinds.h>
 #include <definitions/rosterindexroles.h>
 #include <definitions/stanzahandlerorders.h>
@@ -32,8 +37,6 @@
 
 #define ARCHIVE_DIR_NAME           "archive"
 #define PENDING_FILE_NAME          "pending.xml"
-#define SESSIONS_FILE_NAME         "sessions.xml"
-#define ARCHIVE_REQUEST_TIMEOUT    30000
 // Seconds of overlap between the newest server archive message and a forward
 // catch-up pass. Messages at the boundary may be downloaded twice, but the
 // local archive drops the copies by their stanza id, so a clock skew can not
@@ -59,32 +62,12 @@
 #define ARCHIVE_SYNC_VERSION       "v3"
 
 #define SHC_MESSAGE_BODY           "/message/body"
-#define SHC_PREFS                  "/iq[@type='set']/pref[@xmlns=" NS_ARCHIVE "]"
-#define SHC_PREFS_OLD              "/iq[@type='set']/pref[@xmlns=" NS_ARCHIVE_OLD "]"
 
 #define ADR_STREAM_JID             Action::DR_StreamJid
 #define ADR_CONTACT_JID            Action::DR_Parametr1
-#define ADR_ITEM_SAVE              Action::DR_Parametr2
-#define ADR_ITEM_OTR               Action::DR_Parametr3
-#define ADR_METHOD_LOCAL           Action::DR_Parametr1
-#define ADR_METHOD_AUTO            Action::DR_Parametr2
-#define ADR_METHOD_MANUAL          Action::DR_Parametr3
 #define ADR_FILTER_START           Action::DR_Parametr2
 #define ADR_FILTER_END             Action::DR_Parametr3
 #define ADR_GROUP_KIND             Action::DR_Parametr4
-
-#define SFP_LOGGING                "logging"
-#define SFV_MAY_LOGGING            "may"
-#define SFV_MUSTNOT_LOGGING        "mustnot"
-
-#define PST_ARCHIVE_PREFS          "pref"
-#define PSN_ARCHIVE_PREFS          NS_ARCHIVE
-
-#define NS_ARCHIVE_OLD             "http://www.xmpp.org/extensions/xep-0136.html#ns"
-#define NS_ARCHIVE_OLD_AUTO        "http://www.xmpp.org/extensions/xep-0136.html#ns-auto"
-#define NS_ARCHIVE_OLD_MANAGE      "http://www.xmpp.org/extensions/xep-0136.html#ns-manage"
-#define NS_ARCHIVE_OLD_MANUAL      "http://www.xmpp.org/extensions/xep-0136.html#ns-manual"
-#define NS_ARCHIVE_OLD_PREF        "http://www.xmpp.org/extensions/xep-0136.html#ns-pref"
 
 MessageArchiver::MessageArchiver()
 {
@@ -92,13 +75,10 @@ MessageArchiver::MessageArchiver()
 	FXmppStreamManager = NULL;
 	FStanzaProcessor = NULL;
 	FOptionsManager = NULL;
-	FPrivateStorage = NULL;
 	FAccountManager = NULL;
-	FRostersViewPlugin = NULL;
-	FDiscovery = NULL;
 	FDataForms = NULL;
+	FRostersViewPlugin = NULL;
 	FMessageWidgets = NULL;
-	FSessionNegotiation = NULL;
 	FMultiChatManager = NULL;
 	FEndToEndEncryption = NULL;
 	FRecentContacts = NULL;
@@ -133,7 +113,6 @@ bool MessageArchiver::initConnections(IPluginManager *APluginManager, int &AInit
 		{
 			connect(FXmppStreamManager->instance(),SIGNAL(streamOpened(IXmppStream *)),SLOT(onXmppStreamOpened(IXmppStream *)));
 			connect(FXmppStreamManager->instance(),SIGNAL(streamClosed(IXmppStream *)),SLOT(onXmppStreamClosed(IXmppStream *)));
-			connect(FXmppStreamManager->instance(),SIGNAL(streamAboutToClose(IXmppStream *)),SLOT(onXmppStreamAboutToClose(IXmppStream *)));
 		}
 	}
 
@@ -149,30 +128,10 @@ bool MessageArchiver::initConnections(IPluginManager *APluginManager, int &AInit
 		FOptionsManager = qobject_cast<IOptionsManager *>(plugin->instance());
 	}
 
-	plugin = APluginManager->pluginInterface("IPrivateStorage").value(0,NULL);
-	if (plugin)
-	{
-		FPrivateStorage = qobject_cast<IPrivateStorage *>(plugin->instance());
-		if (FPrivateStorage)
-		{
-			connect(FPrivateStorage->instance(),SIGNAL(dataSaved(const QString &, const Jid &, const QDomElement &)),
-				SLOT(onPrivateDataLoadedSaved(const QString &, const Jid &, const QDomElement &)));
-			connect(FPrivateStorage->instance(),SIGNAL(dataLoaded(const QString &, const Jid &, const QDomElement &)),
-				SLOT(onPrivateDataLoadedSaved(const QString &, const Jid &, const QDomElement &)));
-			connect(FPrivateStorage->instance(),SIGNAL(dataChanged(const Jid &, const QString &, const QString &)),
-				SLOT(onPrivateDataChanged(const Jid &, const QString &, const QString &)));
-		}
-	}
-
 	plugin = APluginManager->pluginInterface("IAccountManager").value(0,NULL);
 	if (plugin)
 	{
 		FAccountManager = qobject_cast<IAccountManager *>(plugin->instance());
-		if (FAccountManager)
-		{
-			connect(FAccountManager->instance(),SIGNAL(accountInserted(IAccount *)),SLOT(onAccountInserted(IAccount *)));
-			connect(FAccountManager->instance(),SIGNAL(accountRemoved(IAccount *)),SLOT(onAccountRemoved(IAccount *)));
-		}
 	}
 
 	plugin = APluginManager->pluginInterface("IRostersViewPlugin").value(0,NULL);
@@ -185,16 +144,6 @@ bool MessageArchiver::initConnections(IPluginManager *APluginManager, int &AInit
 				SLOT(onRostersViewIndexMultiSelection(const QList<IRosterIndex *> &, bool &)));
 			connect(FRostersViewPlugin->rostersView()->instance(),SIGNAL(indexContextMenu(const QList<IRosterIndex *> &, quint32, Menu *)),
 				SLOT(onRostersViewIndexContextMenu(const QList<IRosterIndex *> &, quint32, Menu *)));
-		}
-	}
-
-	plugin = APluginManager->pluginInterface("IServiceDiscovery").value(0,NULL);
-	if (plugin)
-	{
-		FDiscovery = qobject_cast<IServiceDiscovery *>(plugin->instance());
-		if (FDiscovery)
-		{
-			connect(FDiscovery->instance(),SIGNAL(discoInfoReceived(const IDiscoInfo &)),SLOT(onDiscoveryInfoReceived(const IDiscoInfo &)));
 		}
 	}
 
@@ -211,19 +160,6 @@ bool MessageArchiver::initConnections(IPluginManager *APluginManager, int &AInit
 		if (FMessageWidgets)
 		{
 			connect(FMessageWidgets->instance(),SIGNAL(toolBarWidgetCreated(IMessageToolBarWidget *)),SLOT(onToolBarWidgetCreated(IMessageToolBarWidget *)));
-		}
-	}
-
-	plugin = APluginManager->pluginInterface("ISessionNegotiation").value(0,NULL);
-	if (plugin)
-	{
-		FSessionNegotiation = qobject_cast<ISessionNegotiation *>(plugin->instance());
-		if (FSessionNegotiation)
-		{
-			connect(FSessionNegotiation->instance(),SIGNAL(sessionActivated(const IStanzaSession &)),
-				SLOT(onStanzaSessionActivated(const IStanzaSession &)));
-			connect(FSessionNegotiation->instance(),SIGNAL(sessionTerminated(const IStanzaSession &)),
-				SLOT(onStanzaSessionTerminated(const IStanzaSession &)));
 		}
 	}
 
@@ -273,16 +209,7 @@ bool MessageArchiver::initObjects()
 	XmppError::registerError(NS_INTERNAL_ERROR,IERR_HISTORY_CONVERSATION_SAVE_ERROR,tr("Failed to save conversation"));
 	XmppError::registerError(NS_INTERNAL_ERROR,IERR_HISTORY_CONVERSATION_LOAD_ERROR,tr("Failed to load conversation"));
 	XmppError::registerError(NS_INTERNAL_ERROR,IERR_HISTORY_CONVERSATION_REMOVE_ERROR,tr("Failed to remove conversation"));
-	XmppError::registerError(NS_INTERNAL_ERROR,IERR_HISTORY_MODIFICATIONS_LOAD_ERROR,tr("Failed to load archive modifications"));
 
-	if (FDiscovery)
-	{
-		registerDiscoFeatures();
-	}
-	if (FSessionNegotiation)
-	{
-		FSessionNegotiation->insertNegotiator(this,SNO_DEFAULT);
-	}
 	if (FRostersViewPlugin)
 	{
 		Shortcuts::insertWidgetShortcut(SCT_ROSTERVIEW_SHOWHISTORY,FRostersViewPlugin->rostersView()->instance());
@@ -299,34 +226,19 @@ bool MessageArchiver::initObjects()
 bool MessageArchiver::initSettings()
 {
 	Options::setDefaultValue(OPV_HISTORY_ENGINE_ENABLED,true);
-	Options::setDefaultValue(OPV_HISTORY_ENGINE_REPLICATEAPPEND,true);
-	Options::setDefaultValue(OPV_HISTORY_ENGINE_REPLICATEREMOVE,true);
+	// The two local engines are controlled by a single pair of settings in
+	// the History page, not by the per-engine checkboxes below.
+	Options::setDefaultValue(OPV_HISTORY_LOCALSTORE,true);
+	Options::setDefaultValue(OPV_HISTORY_LOCALFORMAT,"sql");
+	Options::setDefaultValue(OPV_HISTORY_RETENTION_DAYS,0);   // 0 = keep everything
 	Options::setDefaultValue(OPV_HISTORY_ARCHIVEVIEW_FONTPOINTSIZE,10);
-
-	Options::setDefaultValue(OPV_ACCOUNT_HISTORYREPLICATE,false);
-	Options::setDefaultValue(OPV_ACCOUNT_HISTORYDUPLICATE,false);
 
 	return true;
 }
 
 bool MessageArchiver::stanzaReadWrite(int AHandlerId, const Jid &AStreamJid, Stanza &AStanza, bool &AAccept)
 {
-	if (FSHIMessageBlocks.value(AStreamJid) == AHandlerId)
-	{
-		Jid contactJid = AStanza.to();
-		IArchiveItemPrefs itemPrefs = archiveItemPrefs(AStreamJid,contactJid,AStanza.firstElement("thread").text());
-		if (itemPrefs.otr==ARCHIVE_OTR_REQUIRE && !isOTRStanzaSession(AStreamJid,contactJid))
-		{
-			LOG_STRM_INFO(AStreamJid,QString("Starting OTR session initialization with=%1").arg(contactJid.full()));
-			int initResult = FSessionNegotiation!=NULL ? FSessionNegotiation->initSession(AStreamJid,contactJid) : ISessionNegotiator::Cancel;
-			if (initResult == ISessionNegotiator::Skip)
-				notifyInChatWindow(AStreamJid,contactJid, tr("Off-The-Record session not ready, please wait..."));
-			else if (initResult != ISessionNegotiator::Cancel)
-				notifyInChatWindow(AStreamJid,contactJid, tr("Negotiating Off-The-Record session..."));
-			return true;
-		}
-	}
-	else if (FSHIMessageIn.value(AStreamJid) == AHandlerId)
+	if (FSHIMessageIn.value(AStreamJid) == AHandlerId)
 	{
 		Message message(AStanza);
 		processMessage(AStreamJid,message,true);
@@ -336,167 +248,57 @@ bool MessageArchiver::stanzaReadWrite(int AHandlerId, const Jid &AStreamJid, Sta
 		Message message(AStanza);
 		processMessage(AStreamJid,message,false);
 	}
-	else if (FSHIPrefs.value(AStreamJid)==AHandlerId && AStanza.isFromServer())
-	{
-		QDomElement prefElem = AStanza.firstElement(PST_ARCHIVE_PREFS,FNamespaces.value(AStreamJid));
-		applyArchivePrefs(AStreamJid,prefElem);
-
-		AAccept = true;
-		Stanza result = FStanzaProcessor->makeReplyResult(AStanza);
-		FStanzaProcessor->sendStanzaOut(AStreamJid,result);
-	}
 	return false;
-}
-
-void MessageArchiver::stanzaRequestResult(const Jid &AStreamJid, const Stanza &AStanza)
-{
-	XmppStanzaError err = !AStanza.isResult() ? XmppStanzaError(AStanza) : XmppStanzaError::null;
-
-	if (FPrefsLoadRequests.contains(AStanza.id()))
-	{
-		if (AStanza.isResult())
-		{
-			LOG_STRM_INFO(AStreamJid,QString("Server archive prefs loaded, id=%1").arg(AStanza.id()));
-			QDomElement prefElem = AStanza.firstElement(PST_ARCHIVE_PREFS,FNamespaces.value(AStreamJid));
-			applyArchivePrefs(AStreamJid,prefElem);
-		}
-		else
-		{
-			LOG_STRM_WARNING(AStreamJid,QString("Failed to load server archive prefs, id=%1: %2").arg(AStanza.id(),err.condition()));
-			applyArchivePrefs(AStreamJid,QDomElement());
-		}
-		FPrefsLoadRequests.remove(AStanza.id());
-	}
-	else if (FPrefsSaveRequests.contains(AStanza.id()))
-	{
-		FPrefsSaveRequests.remove(AStanza.id());
-		if (AStanza.isResult())
-		{
-			LOG_STRM_INFO(AStreamJid,QString("Server archive prefs saved, id=%1").arg(AStanza.id()));
-			startSuspendedStanzaSession(AStreamJid,AStanza.id());
-		}
-		else
-		{
-			LOG_STRM_WARNING(AStreamJid,QString("Failed to save server archive prefs, id=%1: %2").arg(AStanza.id(),err.condition()));
-			cancelSuspendedStanzaSession(AStreamJid,AStanza.id(),err);
-		}
-	}
-	else if (FPrefsAutoRequests.contains(AStanza.id()))
-	{
-		if (isReady(AStreamJid) && AStanza.isResult())
-		{
-			bool autoSave = FPrefsAutoRequests.value(AStanza.id());
-			FArchivePrefs[AStreamJid].autoSave = autoSave;
-
-			LOG_STRM_INFO(AStreamJid,QString("Auto save state updated, id=%1, auto=%2").arg(AStanza.id()).arg(autoSave));
-
-			if (!isArchivePrefsEnabled(AStreamJid))
-				applyArchivePrefs(AStreamJid,QDomElement());
-			else if (!isSupported(AStreamJid,NS_ARCHIVE_PREF))
-				loadStoragePrefs(AStreamJid);
-
-			emit archivePrefsChanged(AStreamJid);
-		}
-		else
-		{
-			LOG_STRM_WARNING(AStreamJid,QString("Failed to update auto save state, id=%1: %2").arg(AStanza.id(),err.condition()));
-		}
-		FPrefsAutoRequests.remove(AStanza.id());
-	}
-	else if (FPrefsRemoveItemRequests.contains(AStanza.id()))
-	{
-		if (isReady(AStreamJid) && AStanza.isResult())
-		{
-			Jid itemJid = FPrefsRemoveItemRequests.value(AStanza.id());
-			FArchivePrefs[AStreamJid].itemPrefs.remove(itemJid);
-			LOG_STRM_INFO(AStreamJid,QString("Item prefs removed, id=%1, jid=%2").arg(AStanza.id(),itemJid.full()));
-			applyArchivePrefs(AStreamJid,QDomElement());
-		}
-		else
-		{
-			LOG_STRM_WARNING(AStreamJid,QString("Failed to remove item prefs, id=%1: %2").arg(AStanza.id(),err.condition()));
-		}
-		FPrefsRemoveItemRequests.remove(AStanza.id());
-	}
-	else if (FPrefsRemoveSessionRequests.contains(AStanza.id()))
-	{
-		if (isReady(AStreamJid) && AStanza.isResult())
-		{
-			QString threadId = FPrefsRemoveSessionRequests.value(AStanza.id());
-			FArchivePrefs[AStreamJid].sessionPrefs.remove(threadId);
-			LOG_STRM_INFO(AStreamJid,QString("Session prefs removed, id=%1, thread=%2").arg(AStanza.id(),threadId));
-			applyArchivePrefs(AStreamJid,QDomElement());
-		}
-		else
-		{
-			LOG_STRM_WARNING(AStreamJid,QString("Failed to remove session prefs, id=%1: %2").arg(AStanza.id(),err.condition()));
-		}
-		FPrefsRemoveSessionRequests.remove(AStanza.id());
-	}
-
-	if (FRestoreRequests.contains(AStanza.id()))
-	{
-		QString sessionId = FRestoreRequests.take(AStanza.id());
-		if (AStanza.isResult())
-		{
-			LOG_STRM_DEBUG(AStreamJid,QString("Stanza session context restored, id=%1").arg(AStanza.id()));
-			removeStanzaSessionContext(AStreamJid,sessionId);
-		}
-		else
-		{
-			LOG_STRM_WARNING(AStreamJid,QString("Failed to restore stanza session context, id=%1: %2").arg(AStanza.id(),err.condition()));
-		}
-	}
-
-	if (AStanza.isResult())
-		emit requestCompleted(AStanza.id());
-	else
-		emit requestFailed(AStanza.id(),err);
 }
 
 QMultiMap<int, IOptionsDialogWidget *> MessageArchiver::optionsDialogWidgets(const QString &ANodeId, QWidget *AParent)
 {
 	QMultiMap<int, IOptionsDialogWidget *>  widgets;
 	QStringList nodeTree = ANodeId.split(".",Qt::SkipEmptyParts);
-	if (nodeTree.count()==3 && nodeTree.at(0)==OPN_ACCOUNTS && nodeTree.at(2)=="History")
+	if (ANodeId == OPN_HISTORY)
 	{
-		IAccount *account = FAccountManager!=NULL ? FAccountManager->findAccountById(QUuid(nodeTree.at(1))) : NULL;
-		if (account!=NULL && isReady(account->streamJid()))
+		// The local backend is exclusive, so the user gets one switch and one
+		// format selector instead of two confusing per-engine checkboxes.
+		widgets.insert(OWO_HISTORY_LOCALSTORE,FOptionsManager->newOptionsDialogWidget(
+			Options::node(OPV_HISTORY_LOCALSTORE),tr("Local store"),AParent));
+		QComboBox *formatCombo = new QComboBox(AParent);
+		formatCombo->addItem(tr("SQL"),"sql");
+		formatCombo->addItem(tr("XML"),"xml");
+		widgets.insert(OWO_HISTORY_LOCALFORMAT,FOptionsManager->newOptionsDialogWidget(
+			Options::node(OPV_HISTORY_LOCALFORMAT),tr("Local store format:"),formatCombo,AParent));
+
+		// The XML backend keeps its own advanced settings (location, database
+		// sync and collection sizes). Show them only while XML is selected so
+		// the two formats do not present a confusing pile of options at once.
+		IArchiveEngine *fileEngine = findArchiveEngine(QUuid(FILEMESSAGEARCHIVE_UUID));
+		IOptionsDialogWidget *xmlSettings = fileEngine!=NULL ? fileEngine->engineSettingsWidget(AParent) : NULL;
+		if (xmlSettings!=NULL)
 		{
-			OptionsNode options = account->optionsNode();
-
-			widgets.insert(OHO_ACCOUNTS_HISTORY_SERVERSETTINGS, FOptionsManager->newOptionsDialogHeader(tr("Archive preferences"),AParent));
-			widgets.insert(OWO_ACCOUNTS_HISTORY_SERVERSETTINGS, new ArchiveAccountOptionsWidget(this,account->streamJid(),AParent));
-
-			int replCount = 0;
-			int manualCount = 0;
-			foreach(IArchiveEngine *engine, archiveEngines())
-			{
-				if (engine->isCapable(account->streamJid(),IArchiveEngine::ArchiveReplication))
-					replCount++;
-				else if (engine->isCapable(account->streamJid(),IArchiveEngine::ManualArchiving))
-					manualCount++;
-			}
-
-			if (replCount>0 && replCount+manualCount>1)
-			{
-				widgets.insert(OHO_ACCOUNTS_HISTORY_REPLICATION,FOptionsManager->newOptionsDialogHeader(tr("Archive synchronization"),AParent));
-				widgets.insert(OWO_ACCOUNTS_HISTORY_REPLICATION,FOptionsManager->newOptionsDialogWidget(options.node("history-replicate"),tr("Synchronize history between archives"),AParent));
-			}
-
-			if (isSupported(account->streamJid(), NS_ARCHIVE_AUTO))
-			{
-				widgets.insert(OHO_ACCOUNTS_HISTORY_REPLICATION,FOptionsManager->newOptionsDialogHeader(tr("Archive synchronization"),AParent));
-				widgets.insert(OWO_ACCOUNTS_HISTORY_DUPLICATION,FOptionsManager->newOptionsDialogWidget(options.node("history-duplicate"),tr("Duplicate messages in local archive (not recommended)"),AParent));
-			}
+			QWidget *xmlWidget = xmlSettings->instance();
+			xmlWidget->setVisible(Options::node(OPV_HISTORY_LOCALFORMAT).value().toString()=="xml");
+			connect(formatCombo,&QComboBox::currentIndexChanged,AParent,[formatCombo,xmlWidget](int) {
+				xmlWidget->setVisible(formatCombo->currentData().toString()=="xml");
+			});
+			widgets.insert(OWO_HISTORY_XMLSETTINGS,xmlSettings);
 		}
-	}
-	else if (ANodeId == OPN_HISTORY)
-	{
+
+		// The local SQL store can drop rows older than this many days. Zero
+		// keeps the whole history; the cleanup runs at startup and whenever the
+		// setting changes, so disabling it never removes anything.
+		QSpinBox *retentionSpin = new QSpinBox(AParent);
+		retentionSpin->setRange(0,3650);
+		retentionSpin->setSuffix(tr(" days (0 - keep all)"));
+		widgets.insert(OWO_HISTORY_RETENTION,FOptionsManager->newOptionsDialogWidget(
+			Options::node(OPV_HISTORY_RETENTION_DAYS),tr("Keep local history for:"),retentionSpin,AParent));
+
 		int index = 0;
 		widgets.insert(OHO_HISORY_ENGINES, FOptionsManager->newOptionsDialogHeader(tr("Used history archives"),AParent));
 		foreach(IArchiveEngine *engine, archiveEngines())
 		{
+			// The local engines are selected by the format above; only the
+			// remote/server engines keep their own checkbox here.
+			if (engine->engineId()==QUuid(SQLMESSAGESTORE_UUID) || engine->engineId()==QUuid(FILEMESSAGEARCHIVE_UUID))
+				continue;
 			OptionsNode node = Options::node(OPV_HISTORY_ENGINE_ITEM,engine->engineId().toString()).node("enabled");
 			widgets.insert(OWO_HISORY_ENGINE,FOptionsManager->newOptionsDialogWidget(node,engine->engineName(),AParent));
 
@@ -512,210 +314,6 @@ QMultiMap<int, IOptionsDialogWidget *> MessageArchiver::optionsDialogWidgets(con
 	return widgets;
 }
 
-int MessageArchiver::sessionInit(const IStanzaSession &ASession, IDataForm &ARequest)
-{
-	IArchiveItemPrefs itemPrefs = archiveItemPrefs(ASession.streamJid,ASession.contactJid);
-	int result = itemPrefs.otr!=ARCHIVE_OTR_REQUIRE ? ISessionNegotiator::Skip : ISessionNegotiator::Cancel;
-
-	if (FDataForms && isArchivePrefsEnabled(ASession.streamJid))
-	{
-		IDataField logging;
-		logging.var = SFP_LOGGING;
-		logging.type = DATAFIELD_TYPE_LISTSINGLE;
-		logging.required = false;
-
-		if (itemPrefs.otr != ARCHIVE_OTR_FORBID)
-		{
-			IDataOption option;
-			option.value = SFV_MUSTNOT_LOGGING;
-			logging.options.append(option);
-		}
-		if (itemPrefs.otr != ARCHIVE_OTR_REQUIRE)
-		{
-			IDataOption option;
-			option.value = SFV_MAY_LOGGING;
-			logging.options.append(option);
-			logging.value = SFV_MAY_LOGGING;
-		}
-		else
-		{
-			logging.value = SFV_MUSTNOT_LOGGING;
-			logging.required = true;
-		}
-
-		if (ASession.status == IStanzaSession::Init)
-		{
-			ARequest.fields.append(logging);
-			result = ISessionNegotiator::Auto;
-		}
-		else if (ASession.status == IStanzaSession::Renegotiate)
-		{
-			int index = FDataForms->fieldIndex(SFP_LOGGING,ASession.form.fields);
-			if (index<0 || ASession.form.fields.at(index).value!=logging.value)
-			{
-				ARequest.fields.append(logging);
-				result = ISessionNegotiator::Auto;
-			}
-			else
-				result = ISessionNegotiator::Skip;
-		}
-	}
-	return result;
-}
-
-int MessageArchiver::sessionAccept(const IStanzaSession &ASession, const IDataForm &ARequest, IDataForm &ASubmit)
-{
-	IArchiveItemPrefs itemPrefs = archiveItemPrefs(ASession.streamJid,ASession.contactJid);
-	int result = ISessionNegotiator::Skip;
-
-	int rindex = FDataForms!=NULL ? FDataForms->fieldIndex(SFP_LOGGING,ARequest.fields) : -1;
-	if (rindex>=0)
-	{
-		result = ISessionNegotiator::Auto;
-		if (ARequest.type == DATAFORM_TYPE_FORM)
-		{
-			IDataField logging;
-			logging.var = SFP_LOGGING;
-			logging.type = DATAFIELD_TYPE_LISTSINGLE;
-			logging.value = ARequest.fields.at(rindex).value;
-			logging.required = false;
-
-			QStringList options;
-			for (int i=0; i<ARequest.fields.at(rindex).options.count(); i++)
-				options.append(ARequest.fields.at(rindex).options.at(i).value);
-
-			if (itemPrefs.otr == ARCHIVE_OTR_APPROVE)
-			{
-				if (logging.value == SFV_MUSTNOT_LOGGING)
-				{
-					result = ISessionNegotiator::Manual;
-					ASubmit.pages[0].fieldrefs.append(SFP_LOGGING);
-					ASubmit.pages[0].childOrder.append(DATALAYOUT_CHILD_FIELDREF);
-				}
-			}
-			else if (itemPrefs.otr == ARCHIVE_OTR_FORBID)
-			{
-				if (options.contains(SFV_MAY_LOGGING))
-					logging.value = SFV_MAY_LOGGING;
-				else
-					result = ISessionNegotiator::Cancel;
-			}
-			else if (itemPrefs.otr == ARCHIVE_OTR_OPPOSE)
-			{
-				if (options.contains(SFV_MAY_LOGGING))
-					logging.value = SFV_MAY_LOGGING;
-			}
-			else if (itemPrefs.otr == ARCHIVE_OTR_PREFER)
-			{
-				if (options.contains(SFV_MUSTNOT_LOGGING))
-					logging.value = SFV_MUSTNOT_LOGGING;
-			}
-			else if (itemPrefs.otr == ARCHIVE_OTR_REQUIRE)
-			{
-				if (options.contains(SFV_MUSTNOT_LOGGING))
-					logging.value = SFV_MUSTNOT_LOGGING;
-				else
-					result = ISessionNegotiator::Cancel;
-				logging.required = true;
-			}
-			ASubmit.fields.append(logging);
-		}
-		else if (ARequest.type == DATAFORM_TYPE_SUBMIT)
-		{
-			QString sessionValue = ARequest.fields.at(rindex).value.toString();
-			if (itemPrefs.otr==ARCHIVE_OTR_FORBID && sessionValue==SFV_MUSTNOT_LOGGING)
-				result = ISessionNegotiator::Cancel;
-			else if (itemPrefs.otr==ARCHIVE_OTR_REQUIRE && sessionValue==SFV_MAY_LOGGING)
-				result = ISessionNegotiator::Cancel;
-			else if (itemPrefs.otr==ARCHIVE_OTR_APPROVE && sessionValue==SFV_MUSTNOT_LOGGING)
-			{
-				result = ISessionNegotiator::Manual;
-				ASubmit.pages[0].fieldrefs.append(SFP_LOGGING);
-				ASubmit.pages[0].childOrder.append(DATALAYOUT_CHILD_FIELDREF);
-			}
-		}
-	}
-	else if (ASession.status!=IStanzaSession::Active && itemPrefs.otr==ARCHIVE_OTR_REQUIRE)
-	{
-		result = ISessionNegotiator::Cancel;
-	}
-	return result;
-}
-
-int MessageArchiver::sessionApply(const IStanzaSession &ASession)
-{
-	int result = ISessionNegotiator::Skip;
-	IArchiveItemPrefs itemPrefs = archiveItemPrefs(ASession.streamJid,ASession.contactJid);
-	if (FDataForms && isReady(ASession.streamJid))
-	{
-		int index = FDataForms->fieldIndex(SFP_LOGGING,ASession.form.fields);
-		QString sessionValue = index>=0 ? ASession.form.fields.at(index).value.toString() : QString();
-		if (itemPrefs.otr==ARCHIVE_OTR_REQUIRE && sessionValue==SFV_MAY_LOGGING)
-		{
-			result = ISessionNegotiator::Cancel;
-		}
-		else if (itemPrefs.otr==ARCHIVE_OTR_FORBID && sessionValue==SFV_MUSTNOT_LOGGING)
-		{
-			result = ISessionNegotiator::Cancel;
-		}
-		else if (sessionValue==SFV_MUSTNOT_LOGGING && itemPrefs.save!=ARCHIVE_SAVE_FALSE)
-		{
-			StanzaSession &session = FSessions[ASession.streamJid][ASession.contactJid];
-			if (FPrefsSaveRequests.contains(session.requestId))
-			{
-				result = ISessionNegotiator::Wait;
-			}
-			else if (!session.error.isNull())
-			{
-				result = ISessionNegotiator::Cancel;
-			}
-			else
-			{
-				IArchiveStreamPrefs prefs = archivePrefs(ASession.streamJid);
-				if (session.sessionId.isEmpty())
-				{
-					session.sessionId = ASession.sessionId;
-					session.saveMode = itemPrefs.save;
-					session.defaultPrefs = !prefs.itemPrefs.contains(ASession.contactJid);
-				}
-				itemPrefs.save = ARCHIVE_SAVE_FALSE;
-				prefs.itemPrefs[ASession.contactJid] = itemPrefs;
-				session.requestId = setArchivePrefs(ASession.streamJid,prefs);
-				result = !session.requestId.isEmpty() ? ISessionNegotiator::Wait : ISessionNegotiator::Cancel;
-			}
-		}
-		else
-		{
-			result = ISessionNegotiator::Auto;
-		}
-	}
-	else if (itemPrefs.otr == ARCHIVE_OTR_REQUIRE)
-	{
-		result = ISessionNegotiator::Cancel;
-	}
-	return result;
-}
-
-void MessageArchiver::sessionLocalize(const IStanzaSession &ASession, IDataForm &AForm)
-{
-	Q_UNUSED(ASession);
-	if (FDataForms)
-	{
-		int index = FDataForms->fieldIndex(SFP_LOGGING,AForm.fields);
-		if (index>=0)
-		{
-			AForm.fields[index].label = tr("Message logging");
-			QList<IDataOption> &options = AForm.fields[index].options;
-			for (int i=0;i<options.count();i++)
-			{
-				if (options[i].value == SFV_MAY_LOGGING)
-					options[i].label = tr("Allow message logging");
-				else if (options[i].value == SFV_MUSTNOT_LOGGING)
-					options[i].label = tr("Disallow all message logging");
-			}
-		}
-	}
-}
 
 bool MessageArchiver::isReady(const Jid &AStreamJid) const
 {
@@ -741,32 +339,11 @@ QString MessageArchiver::archiveDirPath(const Jid &AStreamJid) const
 	return FArchiveDirPath;
 }
 
-bool MessageArchiver::isSupported(const Jid &AStreamJid, const QString &AFeatureNS) const
-{
-	return isReady(AStreamJid) && FFeatures.value(AStreamJid).contains(AFeatureNS);
-}
-
 QWidget *MessageArchiver::showArchiveWindow(const QMultiMap<Jid,Jid> &AAddresses)
 {
 	ArchiveViewWindow *window = new ArchiveViewWindow(this,AAddresses);
 	WidgetManager::showActivateRaiseWindow(window);
 	return window;
-}
-
-QString MessageArchiver::prefsNamespace(const Jid &AStreamJid) const
-{
-	return FNamespaces.value(AStreamJid);
-}
-
-bool MessageArchiver::isArchivePrefsEnabled(const Jid &AStreamJid) const
-{
-	return isReady(AStreamJid) && (isSupported(AStreamJid,NS_ARCHIVE_PREF) || !isArchiveAutoSave(AStreamJid));
-}
-
-bool MessageArchiver::isArchiveReplicationEnabled(const Jid &AStreamJid) const
-{
-	IAccount *account = FAccountManager!=NULL ? FAccountManager->findAccountByStream(AStreamJid) : NULL;
-	return account!=NULL ? account->optionsNode().value("history-replicate").toBool() : false;
 }
 
 bool MessageArchiver::isArchivingAllowed(const Jid &AStreamJid, const Jid &AItemJid, const QString &AThreadId) const
@@ -845,274 +422,56 @@ IArchiveItemPrefs MessageArchiver::archiveItemPrefs(const Jid &AStreamJid, const
 	return itemPrefs;
 }
 
-bool MessageArchiver::isArchiveAutoSave(const Jid &AStreamJid) const
-{
-	return isSupported(AStreamJid,NS_ARCHIVE_AUTO) && archivePrefs(AStreamJid).autoSave;
-}
 
-QString MessageArchiver::setArchiveAutoSave(const Jid &AStreamJid, bool AAuto, bool AGlobal)
+bool MessageArchiver::submitMessage(const Jid &AStreamJid, const Message &AMessage, bool ADirectionIn, int ASource)
 {
-	if (isSupported(AStreamJid,NS_ARCHIVE_AUTO))
+	// The inbox stores a delivery that has already been displayed elsewhere
+	// (a XEP-0280 carbon): do not run the message editors a second time.
+	const Jid itemJid = ADirectionIn
+		? (!AMessage.from().isEmpty() ? AMessage.from() : AStreamJid.domain())
+		: AMessage.to();
+	Message message = AMessage;
+	message.setData(MDR_MESSAGE_SOURCE,ASource);
+	if (!isReady(AStreamJid))
 	{
-		Stanza autoSave(STANZA_KIND_IQ);
-		autoSave.setType(STANZA_TYPE_SET).setUniqueId();
-		QDomElement autoElem = autoSave.addElement("auto",FNamespaces.value(AStreamJid));
-		autoElem.setAttribute("save",QVariant(AAuto).toString());
-		autoElem.setAttribute("scope",AGlobal ? ARCHIVE_SCOPE_GLOBAL : ARCHIVE_SCOPE_STREAM);
-		if (FStanzaProcessor->sendStanzaRequest(this,AStreamJid,autoSave,ARCHIVE_REQUEST_TIMEOUT))
-		{
-			LOG_STRM_INFO(AStreamJid,QString("Update auto save request sent, auto=%1, global=%2, id=%3").arg(AAuto).arg(AGlobal).arg(autoSave.id()));
-			FPrefsAutoRequests.insert(autoSave.id(),AAuto);
-			return autoSave.id();
-		}
-		else
-		{
-			LOG_STRM_WARNING(AStreamJid,"Failed to send update auto save request");
-		}
+		FPendingMessages[AStreamJid].append(QPair<Message,bool>(message,ADirectionIn));
+		return true;
 	}
-	return QString();
-}
-
-QString MessageArchiver::setArchivePrefs(const Jid &AStreamJid, const IArchiveStreamPrefs &APrefs)
-{
-	if (isArchivePrefsEnabled(AStreamJid))
-	{
-		bool storage = FInStoragePrefs.contains(AStreamJid);
-
-		IArchiveStreamPrefs oldPrefs = archivePrefs(AStreamJid);
-		IArchiveStreamPrefs newPrefs = oldPrefs;
-
-		if (!APrefs.defaultPrefs.save.isEmpty() && !APrefs.defaultPrefs.otr.isEmpty())
-		{
-			newPrefs.defaultPrefs.otr = APrefs.defaultPrefs.otr;
-			if (newPrefs.defaultPrefs.otr == ARCHIVE_OTR_REQUIRE)
-				newPrefs.defaultPrefs.save = ARCHIVE_SAVE_FALSE;
-			else
-				newPrefs.defaultPrefs.save = APrefs.defaultPrefs.save;
-			newPrefs.defaultPrefs.expire = APrefs.defaultPrefs.expire;
-		}
-
-		if (!APrefs.methodLocal.isEmpty())
-			newPrefs.methodLocal = APrefs.methodLocal;
-		if (!APrefs.methodAuto.isEmpty())
-			newPrefs.methodAuto = APrefs.methodAuto;
-		if (!APrefs.methodManual.isEmpty())
-			newPrefs.methodManual = APrefs.methodManual;
-
-		bool itemsChanged = false;
-		foreach(const Jid &itemJid, APrefs.itemPrefs.keys())
-		{
-			IArchiveItemPrefs newItemPrefs = APrefs.itemPrefs.value(itemJid);
-			if (!newItemPrefs.save.isEmpty() && !newItemPrefs.otr.isEmpty())
-			{
-				newPrefs.itemPrefs.insert(itemJid,newItemPrefs);
-				if (newPrefs.itemPrefs.value(itemJid).otr == ARCHIVE_OTR_REQUIRE)
-					newPrefs.itemPrefs[itemJid].save = ARCHIVE_SAVE_FALSE;
-			}
-			else
-			{
-				itemsChanged = true;
-				newPrefs.itemPrefs.remove(itemJid);
-			}
-		}
-
-		bool sessionsChanged = false;
-		foreach(const QString &threadId, APrefs.sessionPrefs.keys())
-		{
-			IArchiveSessionPrefs newSessionPrefs = APrefs.sessionPrefs.value(threadId);
-			if (!newSessionPrefs.save.isEmpty() && !newSessionPrefs.otr.isEmpty())
-			{
-				newPrefs.sessionPrefs[threadId] = newSessionPrefs;
-			}
-			else
-			{
-				sessionsChanged = true;
-				newPrefs.sessionPrefs.remove(threadId);
-			}
-		}
-
-		Stanza save(STANZA_KIND_IQ);
-		save.setType(STANZA_TYPE_SET).setUniqueId();
-
-		QDomElement prefElem = save.addElement(PST_ARCHIVE_PREFS,!storage ? FNamespaces.value(AStreamJid) : NS_ARCHIVE);
-
-		bool defChanged = oldPrefs.defaultPrefs!=newPrefs.defaultPrefs;
-		if (storage || defChanged)
-		{
-			QDomElement defElem = prefElem.appendChild(save.createElement("default")).toElement();
-			if (newPrefs.defaultPrefs.expire > 0)
-				defElem.setAttribute("expire",newPrefs.defaultPrefs.expire);
-			defElem.setAttribute("save",newPrefs.defaultPrefs.save);
-			defElem.setAttribute("otr",newPrefs.defaultPrefs.otr);
-		}
-
-		bool methodChanged = oldPrefs.methodAuto!=newPrefs.methodAuto  || oldPrefs.methodLocal!=newPrefs.methodLocal || oldPrefs.methodManual!=newPrefs.methodManual;
-		if (!storage && methodChanged)
-		{
-			QDomElement methodAuto = prefElem.appendChild(save.createElement("method")).toElement();
-			methodAuto.setAttribute("type","auto");
-			methodAuto.setAttribute("use",newPrefs.methodAuto);
-
-			QDomElement methodLocal = prefElem.appendChild(save.createElement("method")).toElement();
-			methodLocal.setAttribute("type","local");
-			methodLocal.setAttribute("use",newPrefs.methodLocal);
-
-			QDomElement methodManual = prefElem.appendChild(save.createElement("method")).toElement();
-			methodManual.setAttribute("type","manual");
-			methodManual.setAttribute("use",newPrefs.methodManual);
-		}
-
-		foreach(const Jid &itemJid, newPrefs.itemPrefs.keys())
-		{
-			IArchiveItemPrefs newItemPrefs = newPrefs.itemPrefs.value(itemJid);
-			IArchiveItemPrefs oldItemPrefs = oldPrefs.itemPrefs.value(itemJid);
-			bool itemChanged = oldItemPrefs!=newItemPrefs;
-			if (storage || itemChanged)
-			{
-				QDomElement itemElem = prefElem.appendChild(save.createElement("item")).toElement();
-				if (newItemPrefs.expire > 0)
-					itemElem.setAttribute("expire",newItemPrefs.expire);
-				if (newItemPrefs.exactmatch)
-					itemElem.setAttribute("exactmatch",QVariant(newItemPrefs.exactmatch).toString());
-				itemElem.setAttribute("jid",itemJid.full());
-				itemElem.setAttribute("otr",newItemPrefs.otr);
-				itemElem.setAttribute("save",newItemPrefs.save);
-			}
-			itemsChanged |= itemChanged;
-		}
-
-		foreach(const QString &threadId, newPrefs.sessionPrefs.keys())
-		{
-			IArchiveSessionPrefs newSessionPrefs = newPrefs.sessionPrefs.value(threadId);
-			IArchiveSessionPrefs oldSessionPrefs = oldPrefs.sessionPrefs.value(threadId);
-			bool sessionChanged = oldSessionPrefs!=newSessionPrefs;
-			if (storage || sessionChanged)
-			{
-				QDomElement sessionElem = prefElem.appendChild(save.createElement("session")).toElement();
-				sessionElem.setAttribute("save",newSessionPrefs.save);
-				sessionElem.setAttribute("otr",newSessionPrefs.otr);
-			}
-			sessionsChanged |= sessionChanged;
-		}
-
-		if (defChanged || methodChanged || itemsChanged || sessionsChanged)
-		{
-			QString requestId;
-			if (storage)
-				requestId = FPrivateStorage!=NULL ? FPrivateStorage->saveData(AStreamJid,prefElem) : QString();
-			else if (FStanzaProcessor && FStanzaProcessor->sendStanzaRequest(this,AStreamJid,save,ARCHIVE_REQUEST_TIMEOUT))
-				requestId = save.id();
-			if (!requestId.isEmpty())
-			{
-				LOG_STRM_INFO(AStreamJid,QString("Update archive prefs request sent, id=%1").arg(requestId));
-				FPrefsSaveRequests.insert(requestId,AStreamJid);
-				return requestId;
-			}
-			else
-			{
-				LOG_STRM_WARNING(AStreamJid,QString("Failed to send update archive prefs request"));
-			}
-		}
-	}
-	return QString();
-}
-
-QString MessageArchiver::removeArchiveItemPrefs(const Jid &AStreamJid, const Jid &AItemJid)
-{
-	if (isArchivePrefsEnabled(AStreamJid) && archivePrefs(AStreamJid).itemPrefs.contains(AItemJid))
-	{
-		if (isSupported(AStreamJid,NS_ARCHIVE_PREF))
-		{
-			Stanza remove(STANZA_KIND_IQ);
-			remove.setType(STANZA_TYPE_SET).setUniqueId();
-			QDomElement itemElem = remove.addElement("itemremove",FNamespaces.value(AStreamJid)).appendChild(remove.createElement("item")).toElement();
-			itemElem.setAttribute("jid",AItemJid.full());
-			if (FStanzaProcessor->sendStanzaRequest(this,AStreamJid,remove,ARCHIVE_REQUEST_TIMEOUT))
-			{
-				LOG_STRM_INFO(AStreamJid,QString("Remove item prefs request sent, jid=%1, id=%2").arg(AItemJid.full(),remove.id()));
-				FPrefsRemoveItemRequests.insert(remove.id(),AItemJid);
-				return remove.id();
-			}
-			else
-			{
-				LOG_STRM_WARNING(AStreamJid,"Failed to send remove item prefs request");
-			}
-		}
-		else
-		{
-			IArchiveStreamPrefs prefs;
-			prefs.itemPrefs[AItemJid].otr = QString();
-			prefs.itemPrefs[AItemJid].save = QString();
-			return setArchivePrefs(AStreamJid,prefs);
-		}
-	}
-	return QString();
-}
-
-QString MessageArchiver::removeArchiveSessionPrefs(const Jid &AStreamJid, const QString &AThreadId)
-{
-	if (isArchivePrefsEnabled(AStreamJid) && archivePrefs(AStreamJid).sessionPrefs.contains(AThreadId))
-	{
-		if (isSupported(AStreamJid,NS_ARCHIVE_PREF))
-		{
-			Stanza remove(STANZA_KIND_IQ);
-			remove.setType(STANZA_TYPE_SET).setUniqueId();
-			QDomElement sessionElem = remove.addElement("sessionremove",FNamespaces.value(AStreamJid)).appendChild(remove.createElement("session")).toElement();
-			sessionElem.setAttribute("thread",AThreadId);
-			if (FStanzaProcessor->sendStanzaRequest(this,AStreamJid,remove,ARCHIVE_REQUEST_TIMEOUT))
-			{
-				LOG_STRM_INFO(AStreamJid,QString("Remove session prefs request sent, thread=%1, id=%2").arg(AThreadId,remove.id()));
-				FPrefsRemoveSessionRequests.insert(remove.id(),AThreadId);
-				return remove.id();
-			}
-			else
-			{
-				LOG_STRM_WARNING(AStreamJid,"Failed to send remove session prefs request");
-			}
-		}
-		else
-		{
-			IArchiveStreamPrefs prefs;
-			prefs.sessionPrefs[AThreadId].save = QString();
-			prefs.sessionPrefs[AThreadId].otr = QString();
-			return setArchivePrefs(AStreamJid,prefs);
-		}
-	}
-	return QString();
+	return saveMessageInternal(AStreamJid,itemJid,message,false,ASource);
 }
 
 bool MessageArchiver::saveMessage(const Jid &AStreamJid, const Jid &AItemJid, const Message &AMessage)
 {
-	return saveMessageInternal(AStreamJid,AItemJid,AMessage,false);
+	return saveMessageInternal(AStreamJid,AItemJid,AMessage,false,MESSAGE_SOURCE_LIVE);
 }
 
-bool MessageArchiver::saveMessageInternal(const Jid &AStreamJid, const Jid &AItemJid, const Message &AMessage, bool AForceSave)
+bool MessageArchiver::saveMessageInternal(const Jid &AStreamJid, const Jid &AItemJid, const Message &AMessage, bool AForceSave, int ASource)
 {
+	Q_UNUSED(AForceSave);   // the XEP-0136 server auto-archiving veto is gone, every copy is saved locally
+	// Chat states, receipts, markers, reactions and OMEMO key transports have
+	// no body (or an empty one) and are not conversation content. The store
+	// used to drop them silently in makeRecord; the single inbox must do the
+	// same instead of logging a failed save for every mirrored stanza.
+	if (AMessage.body().isEmpty() || AMessage.type()==Message::Error)
+		return true;
 	bool saved = false;
 	QString reason;
-	// A server archive synchronization has to land in the local archive even
-	// when the server itself keeps a copy, otherwise the history would stay
-	// remote-only and opening a chat would still query the server.
-	const bool autoSave = !AForceSave && isArchiveAutoSave(AStreamJid);
-	const bool duplication = isArchiveDuplicationEnabled(AStreamJid);
 	const bool archivingAllowed = isArchivingAllowed(AStreamJid,AItemJid,AMessage.threadId());
 	IArchiveEngine *engine = archivingAllowed ? findEngineByCapability(AStreamJid,IArchiveEngine::DirectArchiving) : NULL;
-	if (!autoSave || duplication)
+	if (engine)
 	{
-		if (engine)
-		{
-			Message message = AMessage;
-			bool directionIn = AItemJid==message.from() || AStreamJid==message.to();
-			if (prepareMessage(AStreamJid,message,directionIn))
-				saved = engine->saveMessage(AStreamJid,message,directionIn);
-		}
+		Message message = AMessage;
+		// The storage engine learns where the delivery came from through the
+		// message itself: one write path for live stanzas, carbons and replays.
+		message.setData(MDR_MESSAGE_SOURCE,ASource);
+		bool directionIn = AItemJid==message.from() || AStreamJid==message.to();
+		if (prepareMessage(AStreamJid,message,directionIn))
+			saved = engine->saveMessage(AStreamJid,message,directionIn);
 	}
 
 	if (!saved)
 	{
-		if (autoSave && !duplication)
-			reason = "Server auto archiving is enabled";
-		else if (!archivingAllowed)
+		if (!archivingAllowed)
 			reason = QString("Item archiving prefs forbid saving, save=%1").arg(archiveItemPrefs(AStreamJid,AItemJid,AMessage.threadId()).save);
 		else if (engine == NULL)
 			reason = "Direct archiving engine is not available";
@@ -1130,17 +489,14 @@ bool MessageArchiver::saveMessageInternal(const Jid &AStreamJid, const Jid &AIte
 
 bool MessageArchiver::saveNote(const Jid &AStreamJid, const Jid &AItemJid, const QString &ANote, const QString &AThreadId)
 {
-	if (!isArchiveAutoSave(AStreamJid) || isArchiveDuplicationEnabled(AStreamJid))
+	if (isArchivingAllowed(AStreamJid,AItemJid,AThreadId))
 	{
-		if (isArchivingAllowed(AStreamJid,AItemJid,AThreadId))
+		IArchiveEngine *engine = findEngineByCapability(AStreamJid,IArchiveEngine::DirectArchiving);
+		if (engine)
 		{
-			IArchiveEngine *engine = findEngineByCapability(AStreamJid,IArchiveEngine::DirectArchiving);
-			if (engine)
-			{
-				Message message;
-				message.setTo(AStreamJid.full()).setFrom(AItemJid.full()).setBody(ANote).setThreadId(AThreadId);
-				return engine->saveNote(AStreamJid,message,true);
-			}
+			Message message;
+			message.setTo(AStreamJid.full()).setFrom(AItemJid.full()).setBody(ANote).setThreadId(AThreadId);
+			return engine->saveNote(AStreamJid,message,true);
 		}
 	}
 	return false;
@@ -1515,6 +871,15 @@ IArchiveEngine *MessageArchiver::findArchiveEngine(const QUuid &AId) const
 
 bool MessageArchiver::isArchiveEngineEnabled(const QUuid &AId) const
 {
+	// The local backend is chosen by "Local store" + "Local store format"
+	// together; the old per-engine checkboxes are no longer shown for them.
+	if (AId==QUuid(SQLMESSAGESTORE_UUID) || AId==QUuid(FILEMESSAGEARCHIVE_UUID))
+	{
+		if (!Options::node(OPV_HISTORY_LOCALSTORE).value().toBool())
+			return false;
+		const QString format = Options::node(OPV_HISTORY_LOCALFORMAT).value().toString();
+		return AId==QUuid(SQLMESSAGESTORE_UUID) ? format=="sql" : format=="xml";
+	}
 	return Options::node(OPV_HISTORY_ENGINE_ITEM,AId.toString()).value("enabled").toBool();
 }
 
@@ -1556,183 +921,33 @@ QString MessageArchiver::archiveFilePath(const Jid &AStreamJid, const QString &A
 	return QString();
 }
 
-QString MessageArchiver::loadServerPrefs(const Jid &AStreamJid)
+void MessageArchiver::openArchiveState(const Jid &AStreamJid)
 {
-	if (FStanzaProcessor)
+	if (!isReady(AStreamJid))
 	{
-		Stanza load(STANZA_KIND_IQ);
-		load.setType(STANZA_TYPE_GET).setUniqueId();
-		load.addElement(PST_ARCHIVE_PREFS,FNamespaces.value(AStreamJid));
-		if (FStanzaProcessor->sendStanzaRequest(this,AStreamJid,load,ARCHIVE_REQUEST_TIMEOUT))
-		{
-			LOG_STRM_INFO(AStreamJid,QString("Load server archive prefs request sent, id=%1").arg(load.id()));
-			FPrefsLoadRequests.insert(load.id(),AStreamJid);
-			return load.id();
-		}
-		else
-		{
-			LOG_STRM_WARNING(AStreamJid,"Failed to send load server archive prefs request");
-			applyArchivePrefs(AStreamJid,QDomElement());
-		}
-	}
-	else
-	{
-			LOG_STRM_WARNING(AStreamJid,"Failed to send load server archive prefs request: StanzaProcessor is NULL");
-			applyArchivePrefs(AStreamJid,QDomElement());
-	}
-	return QString();
-}
-
-QString MessageArchiver::loadStoragePrefs(const Jid &AStreamJid)
-{
-	QString requestId = FPrivateStorage!=NULL ? FPrivateStorage->loadData(AStreamJid,PST_ARCHIVE_PREFS,PSN_ARCHIVE_PREFS) : QString();
-	if (!requestId.isEmpty())
-	{
-		LOG_STRM_INFO(AStreamJid,QString("Load storage archive prefs request sent, id=%1").arg(requestId));
-		FPrefsLoadRequests.insert(requestId,AStreamJid);
-	}
-	else
-	{
-		LOG_STRM_WARNING(AStreamJid,"Failed to send load storage archive prefs request");
-		applyArchivePrefs(AStreamJid,QDomElement());
-	}
-	return requestId;
-}
-
-void MessageArchiver::applyArchivePrefs(const Jid &AStreamJid, const QDomElement &AElem)
-{
-	if (isReady(AStreamJid) || AElem.hasChildNodes() || FInStoragePrefs.contains(AStreamJid))
-	{
-		//Hack for Jabberd 1.4.3
-		if (!FInStoragePrefs.contains(AStreamJid) && AElem.hasAttribute("j_private_flag"))
-			FInStoragePrefs.append(AStreamJid);
-
-		bool initPrefs = !isReady(AStreamJid);
-		bool prefsInStgorage = FInStoragePrefs.contains(AStreamJid);
-		LOG_STRM_INFO(AStreamJid,QString("Applying new archive prefs, init=%1, in_storage=%2").arg(initPrefs).arg(prefsInStgorage));
-
+		// The XEP-0136 preferences protocol is gone: the archiver is ready as
+		// soon as the stream is, and the stream prefs keep only the defaults
+		// that the local file archive resolves per item.
 		IArchiveStreamPrefs &prefs = FArchivePrefs[AStreamJid];
+		prefs.autoSave = false;
+		prefs.autoScope = ARCHIVE_SCOPE_GLOBAL;
+		prefs.defaultPrefs.save = ARCHIVE_SAVE_MESSAGE;
+		prefs.defaultPrefs.otr = ARCHIVE_OTR_CONCEDE;
+		prefs.defaultPrefs.expire = 0;
+		prefs.methodAuto = ARCHIVE_METHOD_PREFER;
+		prefs.methodLocal = ARCHIVE_METHOD_PREFER;
+		prefs.methodManual = ARCHIVE_METHOD_PREFER;
 
-		QDomElement autoElem = isSupported(AStreamJid,NS_ARCHIVE_PREF) ? AElem.firstChildElement("auto") : QDomElement();
-		if (!autoElem.isNull())
-		{
-			prefs.autoSave = QVariant(autoElem.attribute("save","false")).toBool();
-			prefs.autoScope = autoElem.attribute("scope",ARCHIVE_SCOPE_STREAM);
-		}
-		else if (initPrefs)
-		{
-			prefs.autoSave = isSupported(AStreamJid,NS_ARCHIVE_AUTO);
-			prefs.autoScope = ARCHIVE_SCOPE_GLOBAL;
-		}
+		LOG_STRM_INFO(AStreamJid,"Archive state opened");
 
-		bool prefsDisabled = !isArchivePrefsEnabled(AStreamJid);
-
-		QDomElement defElem = AElem.firstChildElement("default");
-		if (!defElem.isNull())
-		{
-			prefs.defaultPrefs.save = defElem.attribute("save",prefs.defaultPrefs.save);
-			prefs.defaultPrefs.otr = defElem.attribute("otr",prefs.defaultPrefs.otr);
-			prefs.defaultPrefs.expire = defElem.attribute("expire","0").toUInt();
-		}
-		else if (initPrefs || prefsDisabled)
-		{
-			prefs.defaultPrefs.save = ARCHIVE_SAVE_MESSAGE;
-			prefs.defaultPrefs.otr = ARCHIVE_OTR_CONCEDE;
-			prefs.defaultPrefs.expire = 0;
-		}
-
-		QDomElement methodElem = AElem.firstChildElement("method");
-		if (methodElem.isNull() && (initPrefs || prefsDisabled))
-		{
-			prefs.methodAuto = ARCHIVE_METHOD_PREFER;
-			prefs.methodLocal = ARCHIVE_METHOD_PREFER;
-			prefs.methodManual = ARCHIVE_METHOD_PREFER;
-		}
-		else while (!methodElem.isNull())
-		{
-			if (methodElem.attribute("type") == "auto")
-				prefs.methodAuto = methodElem.attribute("use",prefs.methodAuto);
-			else if (methodElem.attribute("type") == "local")
-				prefs.methodLocal = methodElem.attribute("use",prefs.methodLocal);
-			else if (methodElem.attribute("type") == "manual")
-				prefs.methodManual = methodElem.attribute("use",prefs.methodManual);
-			methodElem = methodElem.nextSiblingElement("method");
-		}
-
-		QSet<Jid> oldItemJids = qToSet(prefs.itemPrefs.keys());
-		QDomElement itemElem = AElem.firstChildElement("item");
-		while (!itemElem.isNull())
-		{
-			Jid itemJid = itemElem.attribute("jid");
-			oldItemJids -= itemJid;
-
-			IArchiveItemPrefs itemPrefs;
-			itemPrefs.save = itemElem.attribute("save",prefs.defaultPrefs.save);
-			itemPrefs.otr = itemElem.attribute("otr",prefs.defaultPrefs.otr);
-			itemPrefs.expire = itemElem.attribute("expire","0").toUInt();
-			itemPrefs.exactmatch = QVariant(itemElem.attribute("exactmatch","false")).toBool();
-
-			if (!itemPrefs.save.isEmpty() && !itemPrefs.otr.isEmpty())
-				prefs.itemPrefs.insert(itemJid,itemPrefs);
-			else
-				prefs.itemPrefs.remove(itemJid);
-
-			itemElem = itemElem.nextSiblingElement("item");
-		}
-
-		QSet<QString> oldSessionIds = qToSet(prefs.sessionPrefs.keys());
-		QDomElement sessionElem = AElem.firstChildElement("session");
-		while (!sessionElem.isNull())
-		{
-			QString threadId = sessionElem.attribute("thread");
-			oldSessionIds -= threadId;
-
-			IArchiveSessionPrefs sessionPrefs;
-			sessionPrefs.save = sessionElem.attribute("save");
-			sessionPrefs.otr = sessionElem.attribute("otr",prefs.defaultPrefs.otr);
-			sessionPrefs.timeout = sessionElem.attribute("timeout","0").toInt();
-
-			if (!sessionPrefs.save.isEmpty())
-				prefs.sessionPrefs.insert(threadId,sessionPrefs);
-			else
-				prefs.sessionPrefs.remove(threadId);
-
-			sessionElem = sessionElem.nextSiblingElement("session");
-		}
-
-		if (prefsInStgorage)
-		{
-			foreach(const Jid &itemJid, oldItemJids)
-				prefs.itemPrefs.remove(itemJid);
-			foreach(const QString &threadId, oldSessionIds)
-				prefs.sessionPrefs.remove(threadId);
-		}
-
-		if (initPrefs)
-		{
-			restoreStanzaSessionContext(AStreamJid);
-
-			if (prefsDisabled)
-				setArchiveAutoSave(AStreamJid,prefs.autoSave);
-
-			emit archivePrefsOpened(AStreamJid);
-			processPendingMessages(AStreamJid);
-			// Bring the local file archive up to date right after the stream
-			// becomes usable, so opening a chat does not have to wait for the
-			// server archive first.
-			trySyncServerArchive(AStreamJid);
-		}
-		else
-		{
-			renegotiateStanzaSessions(AStreamJid);
-		}
+		emit archivePrefsOpened(AStreamJid);
+		processPendingMessages(AStreamJid);
+		// Bring the local file archive up to date right after the stream
+		// becomes usable, so opening a chat does not have to wait for the
+		// server archive first.
+		trySyncServerArchive(AStreamJid);
 
 		emit archivePrefsChanged(AStreamJid);
-	}
-	else
-	{
-		FInStoragePrefs.append(AStreamJid);
-		loadStoragePrefs(AStreamJid);
 	}
 }
 
@@ -1753,9 +968,16 @@ void MessageArchiver::loadPendingMessages(const Jid &AStreamJid)
 				{
 					bool directionIn = QVariant(messageElem.attribute("x-archive-direction-in")).toBool();
 					messageElem.removeAttribute("x-archive-direction-in");
+					const QString source = messageElem.attribute("x-archive-message-source");
+					messageElem.removeAttribute("x-archive-message-source");
 
 					Stanza stanza(messageElem);
 					Message message(stanza);
+					// The source role is not in the stanza DOM; without restoring
+					// it an early carbon replayed after a restart is stored as
+					// a live message and skews correction resolution.
+					if (!source.isEmpty())
+						message.setData(MDR_MESSAGE_SOURCE,source.toInt());
 
 					if (directionIn)
 						message.setTo(AStreamJid.full());
@@ -1803,6 +1025,9 @@ void MessageArchiver::savePendingMessages(const Jid &AStreamJid)
 			{
 				QDomElement messageElem = doc.documentElement().appendChild(doc.importNode(message.first.stanza().element(),true)).toElement();
 				messageElem.setAttribute("x-archive-direction-in",QVariant(message.second).toString());
+				const QVariant source = message.first.data(MDR_MESSAGE_SOURCE);
+				if (source.isValid())
+					messageElem.setAttribute("x-archive-message-source",source.toString());
 			}
 		}
 
@@ -1875,7 +1100,9 @@ bool MessageArchiver::processMessage(const Jid &AStreamJid, const Message &AMess
 		FPendingMessages[AStreamJid].append(QPair<Message,bool>(AMessage,ADirectionIn));
 		return true;
 	}
-	return saveMessageInternal(AStreamJid,itemJid,AMessage,AForceSave);
+	const int source = AMessage.data(MDR_MESSAGE_SOURCE).isValid()
+		? AMessage.data(MDR_MESSAGE_SOURCE).toInt() : MESSAGE_SOURCE_LIVE;
+	return saveMessageInternal(AStreamJid,itemJid,AMessage,AForceSave,source);
 }
 
 IArchiveEngine *MessageArchiver::findEngineByCapability(const Jid &AStreamJid, quint32 ACapability) const
@@ -1912,10 +1139,11 @@ void MessageArchiver::processMessagesRequest(const QString &ALocalId, MessagesRe
 	}
 	if (ARequest.headers.isEmpty() || (quint32)ARequest.body.messages.count()>ARequest.request.maxItems)
 	{
-		if (ARequest.request.order == Qt::AscendingOrder)
-			std::sort(ARequest.body.messages.begin(),ARequest.body.messages.end(),qLess<Message>());
-		else
-			std::sort(ARequest.body.messages.begin(),ARequest.body.messages.end(),qGreater<Message>());
+		// One canonical ascending order for every source. The cap above already
+		// selected the newest collections (headers are loaded newest first), so
+		// re-sorting here cannot drop recent messages. The display decides the
+		// direction later; a pinned store answer needs no special case.
+		std::stable_sort(ARequest.body.messages.begin(),ARequest.body.messages.end(),qLess<Message>());
 
 		REPORT_TIMING(STMP_HISTORY_MESSAGES_LOAD,Logger::finishTiming(STMP_HISTORY_MESSAGES_LOAD,ALocalId));
 		LOG_DEBUG(QString("Messages successfully loaded, id=%1").arg(ALocalId));
@@ -1955,9 +1183,9 @@ void MessageArchiver::processHeadersRequest(const QString &ALocalId, HeadersRequ
 			}
 
 			if (ARequest.request.order == Qt::AscendingOrder)
-				std::sort(headers.begin(),headers.end(),qLess<IArchiveHeader>());
+				std::stable_sort(headers.begin(),headers.end(),qLess<IArchiveHeader>());
 			else
-				std::sort(headers.begin(),headers.end(),qGreater<IArchiveHeader>());
+				std::stable_sort(headers.begin(),headers.end(),qGreater<IArchiveHeader>());
 
 			if ((quint32)headers.count() > ARequest.request.maxItems)
 				headers = headers.mid(0,ARequest.request.maxItems);
@@ -1990,7 +1218,10 @@ void MessageArchiver::processCollectionRequest(const QString &ALocalId, Collecti
 		// archiving path is never executed for them (for example, MAM results
 		// received while the contact was offline). Save them into the local
 		// history here, so it stays complete and decryptable after restart.
-		if (ARequest.engine!=NULL && !qobject_cast<IFileMessageArchive *>(ARequest.engine->instance()))
+		// The store answers are exempt: their rows are already the local
+		// history, re-saving them would only feed the store with itself.
+		if (ARequest.engine!=NULL && !qobject_cast<IFileMessageArchive *>(ARequest.engine->instance())
+			&& ARequest.engine->engineId()!=QUuid(SQLMESSAGESTORE_UUID))
 			saveCollectionMessages(ARequest.streamJid,ARequest.collection);
 	}
 	else
@@ -2063,6 +1294,9 @@ void MessageArchiver::saveCollectionMessages(const Jid &AStreamJid, const IArchi
 		// fallback body. Restore the plaintext the same way the history
 		// viewers do, and do not store the copies that can not be decrypted.
 		Message plain = message;
+		// Every archive replay goes through the same inbox as live stanzas
+		// and carbons, carrying the origin of the delivery with it.
+		plain.setData(MDR_MESSAGE_SOURCE,MESSAGE_SOURCE_ARCHIVE);
 		if (FEndToEndEncryption)
 			FEndToEndEncryption->decryptMessage(AStreamJid,plain,directionIn);
 		if (!plain.stanza().firstElement("encrypted",QStringLiteral("eu.siacs.conversations.axolotl")).isNull()
@@ -2104,13 +1338,16 @@ void MessageArchiver::saveCollectionMessages(const Jid &AStreamJid, const IArchi
 
 IArchiveEngine *MessageArchiver::findServerArchiveEngine(const Jid &AStreamJid) const
 {
-	// The server engines are the archive management engines that are not the
-	// local file archive. The ordering keeps XEP-0136 ahead of MAM when a
-	// server advertises both, which avoids downloading the same history twice.
+	// The server engines are the archive management engines that are local to
+	// this client and not server archives. The file archive owns the local XML
+	// collections; the SQL message store is a client-side cache of the same
+	// history and must never be picked as a remote archive to synchronize from
+	// (its headers are local and have no RSM ids to page through).
 	QMultiMap<int, IArchiveEngine *> order = engineOrderByCapability(AStreamJid,IArchiveEngine::ArchiveManagement);
 	for (QMultiMap<int, IArchiveEngine *>::const_iterator it=order.constBegin(); it!=order.constEnd(); ++it)
 	{
-		if (qobject_cast<IFileMessageArchive *>(it.value()->instance()) == NULL)
+		if (qobject_cast<IFileMessageArchive *>(it.value()->instance()) == NULL
+			&& it.value()->engineId() != QUuid(SQLMESSAGESTORE_UUID))
 			return it.value();
 	}
 	return NULL;
@@ -2527,281 +1764,6 @@ void MessageArchiver::processRemoveRequest(const QString &ALocalId, RemoveReques
 	}
 }
 
-bool MessageArchiver::hasStanzaSession(const Jid &AStreamJid, const Jid &AContactJid) const
-{
-	return FSessionNegotiation!=NULL ? FSessionNegotiation->findSession(AStreamJid,AContactJid).status==IStanzaSession::Active : false;
-}
-
-bool MessageArchiver::isOTRStanzaSession(const IStanzaSession &ASession) const
-{
-	if (FDataForms)
-	{
-		int index = FDataForms->fieldIndex(SFP_LOGGING,ASession.form.fields);
-		if (index>=0)
-			return ASession.form.fields.at(index).value.toString() == SFV_MUSTNOT_LOGGING;
-	}
-	return false;
-}
-
-bool MessageArchiver::isOTRStanzaSession(const Jid &AStreamJid, const Jid &AContactJid) const
-{
-	if (FSessionNegotiation && FDataForms)
-	{
-		IStanzaSession session = FSessionNegotiation->findSession(AStreamJid,AContactJid);
-		if (session.status == IStanzaSession::Active)
-			return isOTRStanzaSession(session);
-	}
-	return false;
-}
-
-QDomDocument MessageArchiver::loadStanzaSessionsContexts(const Jid &AStreamJid) const
-{
-	QDomDocument sessions;
-
-	QFile file(archiveFilePath(AStreamJid,SESSIONS_FILE_NAME));
-	if (file.open(QFile::ReadOnly))
-	{
-		QString xmlError;
-		if (!setDomContent(sessions,&file,true,&xmlError))
-		{
-			REPORT_ERROR(QString("Failed to load stanza sessions contexts from file content: %1").arg(xmlError));
-			sessions.clear();
-			file.remove();
-		}
-	}
-	else if (file.exists())
-	{
-		REPORT_ERROR(QString("Failed to load stanza sessions contexts from file: %1").arg(file.errorString()));
-	}
-
-	if (sessions.isNull())
-		sessions.appendChild(sessions.createElement("stanzaSessions"));
-
-	return sessions;
-}
-
-void MessageArchiver::saveStanzaSessionContext(const Jid &AStreamJid, const Jid &AContactJid) const
-{
-	QDomDocument sessions = loadStanzaSessionsContexts(AStreamJid);
-
-	QFile file(archiveFilePath(AStreamJid,SESSIONS_FILE_NAME));
-	if (file.open(QFile::WriteOnly|QFile::Truncate))
-	{
-		const StanzaSession &session = FSessions.value(AStreamJid).value(AContactJid);
-		QDomElement elem = sessions.documentElement().appendChild(sessions.createElement("session")).toElement();
-		elem.setAttribute("id",session.sessionId);
-		elem.appendChild(sessions.createElement("jid")).appendChild(sessions.createTextNode(AContactJid.pFull()));
-		if (!session.defaultPrefs)
-			elem.appendChild(sessions.createElement("saveMode")).appendChild(sessions.createTextNode(session.saveMode));
-
-		file.write(sessions.toByteArray());
-		file.close();
-
-		LOG_STRM_DEBUG(AStreamJid,QString("Stanza session context saved, jid=%1, sid=%2").arg(AContactJid.full(),session.sessionId));
-	}
-	else
-	{
-		REPORT_ERROR(QString("Failed to save stanza session context to file: %1").arg(file.errorString()));
-	}
-}
-
-void MessageArchiver::restoreStanzaSessionContext(const Jid &AStreamJid, const QString &ASessionId)
-{
-	LOG_STRM_DEBUG(AStreamJid,QString("Restoring stanza session context, sid=%1").arg(ASessionId));
-
-	QDomDocument sessions = loadStanzaSessionsContexts(AStreamJid);
-	QDomElement elem = sessions.documentElement().firstChildElement("session");
-	while (!elem.isNull())
-	{
-		if (ASessionId.isEmpty() || elem.attribute("id")==ASessionId)
-		{
-			QString requestId;
-			Jid contactJid = elem.firstChildElement("jid").text();
-			QString saveMode= elem.firstChildElement("saveMode").text();
-
-			if (saveMode.isEmpty() && archivePrefs(AStreamJid).itemPrefs.contains(contactJid))
-			{
-				requestId = removeArchiveItemPrefs(AStreamJid,contactJid);
-			}
-			else if (!saveMode.isEmpty() && archiveItemPrefs(AStreamJid,contactJid).save!=saveMode)
-			{
-				IArchiveStreamPrefs prefs = archivePrefs(AStreamJid);
-				prefs.itemPrefs[contactJid].save = saveMode;
-				requestId = setArchivePrefs(AStreamJid,prefs);
-			}
-			else
-			{
-				removeStanzaSessionContext(AStreamJid,elem.attribute("id"));
-			}
-
-			if (!requestId.isEmpty())
-				FRestoreRequests.insert(requestId,elem.attribute("id"));
-		}
-		elem = elem.nextSiblingElement("session");
-	}
-}
-
-void MessageArchiver::removeStanzaSessionContext(const Jid &AStreamJid, const QString &ASessionId) const
-{
-	LOG_STRM_DEBUG(AStreamJid,QString("Removing stanza session context, sid=%1").arg(ASessionId));
-
-	QDomDocument sessions = loadStanzaSessionsContexts(AStreamJid);
-	QDomElement elem = sessions.documentElement().firstChildElement("session");
-	while (!elem.isNull())
-	{
-		if (elem.attribute("id") == ASessionId)
-		{
-			elem.parentNode().removeChild(elem);
-			break;
-		}
-		elem = elem.nextSiblingElement("session");
-	}
-
-	QFile file(archiveFilePath(AStreamJid,SESSIONS_FILE_NAME));
-	if (sessions.documentElement().hasChildNodes())
-	{
-		if (file.open(QFile::WriteOnly|QFile::Truncate))
-		{
-			file.write(sessions.toByteArray());
-			file.close();
-		}
-		else
-		{
-			REPORT_ERROR(QString("Failed to remove stanza session context: %1").arg(file.errorString()));
-		}
-	}
-	else if (!file.remove() && file.exists())
-	{
-		REPORT_ERROR(QString("Failed to remove stanza session context from file: %1").arg(file.errorString()));
-	}
-}
-
-void MessageArchiver::startSuspendedStanzaSession(const Jid &AStreamJid, const QString &ARequestId)
-{
-	if (FSessionNegotiation)
-	{
-		foreach(const Jid &contactJid, FSessions.value(AStreamJid).keys())
-		{
-			const StanzaSession &session = FSessions.value(AStreamJid).value(contactJid);
-			if (session.requestId == ARequestId)
-			{
-				LOG_STRM_INFO(AStreamJid,QString("Starting suspending stanza session, sid=%1").arg(session.sessionId));
-				saveStanzaSessionContext(AStreamJid,contactJid);
-				FSessionNegotiation->resumeSession(AStreamJid,contactJid);
-				break;
-			}
-		}
-	}
-}
-
-void MessageArchiver::cancelSuspendedStanzaSession(const Jid &AStreamJid, const QString &ARequestId, const XmppStanzaError &AError)
-{
-	if (FSessionNegotiation)
-	{
-		foreach(const Jid &contactJid, FSessions.value(AStreamJid).keys())
-		{
-			StanzaSession &session = FSessions[AStreamJid][contactJid];
-			if (session.requestId == ARequestId)
-			{
-				LOG_STRM_INFO(AStreamJid,QString("Canceling suspending stanza session, sid=%1").arg(session.sessionId));
-				session.error = AError;
-				FSessionNegotiation->resumeSession(AStreamJid,contactJid);
-				break;
-			}
-		}
-	}
-}
-
-void MessageArchiver::renegotiateStanzaSessions(const Jid &AStreamJid) const
-{
-	if (FSessionNegotiation)
-	{
-		QList<IStanzaSession> sessions = FSessionNegotiation->findSessions(AStreamJid,IStanzaSession::Active);
-		foreach(const IStanzaSession &session, sessions)
-		{
-			bool isOTRSession = isOTRStanzaSession(session);
-			IArchiveItemPrefs itemPrefs = archiveItemPrefs(AStreamJid,session.contactJid);
-			if ((isOTRSession && itemPrefs.save!=ARCHIVE_SAVE_FALSE) || (!isOTRSession && itemPrefs.otr==ARCHIVE_OTR_REQUIRE))
-			{
-				LOG_STRM_INFO(AStreamJid,QString("Renegotiating stanza session, sid=%1").arg(session.sessionId));
-				removeStanzaSessionContext(AStreamJid,session.sessionId);
-				FSessionNegotiation->initSession(AStreamJid,session.contactJid);
-			}
-		}
-	}
-}
-
-void MessageArchiver::registerDiscoFeatures()
-{
-	IDiscoFeature dfeature;
-
-	dfeature.active = false;
-	dfeature.icon = IconStorage::staticStorage(RSR_STORAGE_MENUICONS)->getIcon(MNI_HISTORY);
-	dfeature.var = NS_ARCHIVE;
-	dfeature.name = tr("Messages Archiving");
-	dfeature.description = tr("Supports the archiving of the messages");
-	FDiscovery->insertDiscoFeature(dfeature);
-	dfeature.var = NS_ARCHIVE_OLD;
-	FDiscovery->insertDiscoFeature(dfeature);
-
-	dfeature.var = NS_ARCHIVE_AUTO;
-	dfeature.icon = IconStorage::staticStorage(RSR_STORAGE_MENUICONS)->getIcon(MNI_HISTORY);
-	dfeature.name = tr("Automatic Messages Archiving");
-	dfeature.description = tr("Supports the automatic archiving of the messages");
-	FDiscovery->insertDiscoFeature(dfeature);
-	dfeature.var = NS_ARCHIVE_OLD_AUTO;
-	FDiscovery->insertDiscoFeature(dfeature);
-
-	dfeature.var = NS_ARCHIVE_MANAGE;
-	dfeature.icon = IconStorage::staticStorage(RSR_STORAGE_MENUICONS)->getIcon(MNI_HISTORY);
-	dfeature.name = tr("Managing Archived Messages");
-	dfeature.description = tr("Supports the managing of the archived messages");
-	FDiscovery->insertDiscoFeature(dfeature);
-	dfeature.var = NS_ARCHIVE_OLD_MANAGE;
-	FDiscovery->insertDiscoFeature(dfeature);
-
-	dfeature.var = NS_ARCHIVE_MANUAL;
-	dfeature.icon = IconStorage::staticStorage(RSR_STORAGE_MENUICONS)->getIcon(MNI_HISTORY);
-	dfeature.name = tr("Manual Messages Archiving");
-	dfeature.description = tr("Supports the manual archiving of the messages");
-	FDiscovery->insertDiscoFeature(dfeature);
-	dfeature.var = NS_ARCHIVE_OLD_MANUAL;
-	FDiscovery->insertDiscoFeature(dfeature);
-
-	dfeature.var = NS_ARCHIVE_PREF;
-	dfeature.icon = IconStorage::staticStorage(RSR_STORAGE_MENUICONS)->getIcon(MNI_HISTORY);
-	dfeature.name = tr("Messages Archive Preferences");
-	dfeature.description = tr("Supports the storing of the archive preferences");
-	FDiscovery->insertDiscoFeature(dfeature);
-	dfeature.var = NS_ARCHIVE_OLD_PREF;
-	FDiscovery->insertDiscoFeature(dfeature);
-}
-
-void MessageArchiver::openHistoryOptionsNode(const QUuid &AAccountId)
-{
-	if (FOptionsManager)
-	{
-		QString historyNodeId = QString(OPN_ACCOUNTS_HISTORY).replace("[id]",AAccountId.toString());
-		IOptionsDialogNode historyNode = { ONO_ACCOUNTS_HISTORY, historyNodeId, MNI_HISTORY, tr("History") };
-		FOptionsManager->insertOptionsDialogNode(historyNode);
-	}
-}
-
-void MessageArchiver::closeHistoryOptionsNode(const QUuid &AAccountId)
-{
-	if (FOptionsManager)
-	{
-		QString historyNodeId = QString(OPN_ACCOUNTS_HISTORY).replace("[id]",AAccountId.toString());
-		FOptionsManager->removeOptionsDialogNode(historyNodeId);
-	}
-}
-
-bool MessageArchiver::isArchiveDuplicationEnabled(const Jid &AStreamJid) const
-{
-	IAccount *account = FAccountManager!=NULL ? FAccountManager->findAccountByStream(AStreamJid) : NULL;
-	return account!=NULL ? account->optionsNode().value("history-duplicate").toBool() : false;
-}
-
 bool MessageArchiver::isSelectionAccepted(const QList<IRosterIndex *> &ASelected) const
 {
 	int singleKind = -1;
@@ -2819,41 +1781,14 @@ bool MessageArchiver::isSelectionAccepted(const QList<IRosterIndex *> &ASelected
 
 Menu *MessageArchiver::createContextMenu(const QStringList &AStreams, const QStringList &AContacts, QWidget *AParent) const
 {
-	bool isMultiSelection = AStreams.count()>1;
-	bool isStreamMenu = AContacts.first().isEmpty();
+	Q_UNUSED(AContacts);
 
+	// The XEP-0136 preference actions (auto archiving, per-item save modes and
+	// off-the-record sessions) are gone with the protocol itself, so the only
+	// remaining action is viewing the local history.
 	bool isAnyMangement = false;
-	bool isAllAutoSave = true;
-	bool isAllSupported = true;
-	bool isAllPrefsEnabled = true;
-	bool isAllDefaultPrefs = !isStreamMenu;
-	QString allPrefsSave = QString();
-	QString allPrefsOtr = QString();
-	for (int i=0; i<AStreams.count(); i++)
-	{
-		isAllAutoSave = isAllAutoSave && isArchiveAutoSave(AStreams.at(i));
-		isAllSupported = isAllSupported && isSupported(AStreams.at(i),NS_ARCHIVE_AUTO);
-		isAllPrefsEnabled = isAllPrefsEnabled && isArchivePrefsEnabled(AStreams.at(i));
-
-		if (isAllPrefsEnabled)
-		{
-			IArchiveItemPrefs itemPrefs = isStreamMenu ? archivePrefs(AStreams.at(i)).defaultPrefs : archiveItemPrefs(AStreams.at(i),AContacts.at(i));
-
-			if (allPrefsSave.isNull())
-				allPrefsSave = itemPrefs.save;
-			else if (allPrefsSave != itemPrefs.save)
-				allPrefsSave = "-=different=-";
-
-			if (allPrefsOtr.isNull())
-				allPrefsOtr = itemPrefs.otr;
-			else if (allPrefsOtr != itemPrefs.otr)
-				allPrefsOtr = "-=different=-";
-
-			isAllDefaultPrefs = isAllDefaultPrefs && !archivePrefs(AStreams.at(i)).itemPrefs.contains(AContacts.at(i));
-		}
-
-		isAnyMangement = isAnyMangement || !engineOrderByCapability(AStreams.at(i),IArchiveEngine::ArchiveManagement).isEmpty();
-	}
+	foreach(const Jid &streamJid, AStreams)
+		isAnyMangement = isAnyMangement || !engineOrderByCapability(streamJid,IArchiveEngine::ArchiveManagement).isEmpty();
 
 	Menu *menu = new Menu(AParent);
 	menu->setTitle(tr("History"));
@@ -2871,126 +1806,7 @@ Menu *MessageArchiver::createContextMenu(const QStringList &AStreams, const QStr
 		menu->addAction(viewAction,AG_DEFAULT,false);
 	}
 
-	if (isStreamMenu && isAllSupported)
-	{
-		Action *autoAction = new Action(menu);
-		autoAction->setCheckable(true);
-		autoAction->setText(tr("Automatic Archiving"));
-		autoAction->setData(ADR_STREAM_JID,AStreams);
-		autoAction->setChecked(isAllAutoSave);
-		connect(autoAction,SIGNAL(triggered(bool)),SLOT(onSetAutoArchivingByAction(bool)));
-		menu->addAction(autoAction,AG_DEFAULT+100,false);
-	}
-
-	if (isAllPrefsEnabled)
-	{
-		Action *fullSaveAction = new Action(menu);
-		fullSaveAction->setCheckable(true);
-		fullSaveAction->setText(tr("Save Messages with Formatting"));
-		fullSaveAction->setData(ADR_STREAM_JID,AStreams);
-		fullSaveAction->setData(ADR_CONTACT_JID,AContacts);
-		fullSaveAction->setData(ADR_ITEM_SAVE,ARCHIVE_SAVE_MESSAGE);
-		fullSaveAction->setChecked(allPrefsSave==ARCHIVE_SAVE_MESSAGE || allPrefsSave==ARCHIVE_SAVE_STREAM);
-		connect(fullSaveAction,SIGNAL(triggered(bool)),SLOT(onSetItemPrefsByAction(bool)));
-		menu->addAction(fullSaveAction,AG_DEFAULT+200);
-
-		Action *bodySaveAction = new Action(menu);
-		bodySaveAction->setCheckable(true);
-		bodySaveAction->setText(tr("Save Only Messages Text"));
-		bodySaveAction->setData(ADR_STREAM_JID,AStreams);
-		bodySaveAction->setData(ADR_CONTACT_JID,AContacts);
-		bodySaveAction->setData(ADR_ITEM_SAVE,ARCHIVE_SAVE_BODY);
-		bodySaveAction->setChecked(allPrefsSave == ARCHIVE_SAVE_BODY);
-		connect(bodySaveAction,SIGNAL(triggered(bool)),SLOT(onSetItemPrefsByAction(bool)));
-		menu->addAction(bodySaveAction,AG_DEFAULT+200);
-
-		Action *disableSaveAction = new Action(menu);
-		disableSaveAction->setCheckable(true);
-		disableSaveAction->setText(tr("Do not Save Messages"));
-		disableSaveAction->setData(ADR_STREAM_JID,AStreams);
-		disableSaveAction->setData(ADR_CONTACT_JID,AContacts);
-		disableSaveAction->setData(ADR_ITEM_SAVE,ARCHIVE_SAVE_FALSE);
-		disableSaveAction->setChecked(allPrefsSave == ARCHIVE_SAVE_FALSE);
-		connect(disableSaveAction,SIGNAL(triggered(bool)),SLOT(onSetItemPrefsByAction(bool)));
-		menu->addAction(disableSaveAction,AG_DEFAULT+200);
-
-		QActionGroup *saveGroup = new QActionGroup(menu);
-		saveGroup->addAction(fullSaveAction);
-		saveGroup->addAction(bodySaveAction);
-		saveGroup->addAction(disableSaveAction);
-
-		Action *allowOTRAction = new Action(menu);
-		allowOTRAction->setCheckable(true);
-		allowOTRAction->setText(tr("Allow Off-The-Record Sessions"));
-		allowOTRAction->setData(ADR_STREAM_JID,AStreams);
-		allowOTRAction->setData(ADR_CONTACT_JID,AContacts);
-		allowOTRAction->setData(ADR_ITEM_OTR,ARCHIVE_OTR_CONCEDE);
-		allowOTRAction->setChecked(allPrefsOtr!=ARCHIVE_OTR_APPROVE && allPrefsOtr!=ARCHIVE_OTR_FORBID);
-		connect(allowOTRAction,SIGNAL(triggered(bool)),SLOT(onSetItemPrefsByAction(bool)));
-		menu->addAction(allowOTRAction,AG_DEFAULT+300);
-
-		Action *forbidOTRAction = new Action(menu);
-		forbidOTRAction->setCheckable(true);
-		forbidOTRAction->setText(tr("Forbid Off-The-Record Sessions"));
-		forbidOTRAction->setData(ADR_STREAM_JID,AStreams);
-		forbidOTRAction->setData(ADR_CONTACT_JID,AContacts);
-		forbidOTRAction->setData(ADR_ITEM_OTR,ARCHIVE_OTR_FORBID);
-		forbidOTRAction->setChecked(allPrefsOtr == ARCHIVE_OTR_FORBID);
-		connect(forbidOTRAction,SIGNAL(triggered(bool)),SLOT(onSetItemPrefsByAction(bool)));
-		menu->addAction(forbidOTRAction,AG_DEFAULT+300);
-
-		Action *approveOTRAction = new Action(menu);
-		approveOTRAction->setCheckable(true);
-		approveOTRAction->setText(tr("Manually Approve Off-The-Record Sessions"));
-		approveOTRAction->setData(ADR_STREAM_JID,AStreams);
-		approveOTRAction->setData(ADR_CONTACT_JID,AContacts);
-		approveOTRAction->setData(ADR_ITEM_OTR,ARCHIVE_OTR_APPROVE);
-		approveOTRAction->setChecked(allPrefsOtr == ARCHIVE_OTR_APPROVE);
-		connect(approveOTRAction,SIGNAL(triggered(bool)),SLOT(onSetItemPrefsByAction(bool)));
-		menu->addAction(approveOTRAction,AG_DEFAULT+300);
-
-		QActionGroup *otrGroup = new QActionGroup(menu);
-		otrGroup->addAction(allowOTRAction);
-		otrGroup->addAction(forbidOTRAction);
-		otrGroup->addAction(approveOTRAction);
-
-		if (!isStreamMenu)
-		{
-			Action *defAction = new Action(menu);
-			defAction->setCheckable(true);
-			defAction->setText(tr("Use Default Options"));
-			defAction->setData(ADR_STREAM_JID,AStreams);
-			defAction->setData(ADR_CONTACT_JID,AContacts);
-			defAction->setChecked(isAllDefaultPrefs);
-			connect(defAction,SIGNAL(triggered(bool)),SLOT(onRemoveItemPrefsByAction(bool)));
-			menu->addAction(defAction,AG_DEFAULT+500,false);
-		}
-	}
-
-	if (!isMultiSelection && isStreamMenu && isReady(AStreams.first()))
-	{
-		Action *optionsAction = new Action(menu);
-		optionsAction->setText(tr("Options..."));
-		optionsAction->setData(ADR_STREAM_JID,AStreams.first());
-		connect(optionsAction,SIGNAL(triggered(bool)),SLOT(onShowHistoryOptionsDialogByAction(bool)));
-		menu->addAction(optionsAction,AG_DEFAULT+500,false);
-	}
-
 	return menu;
-}
-
-void MessageArchiver::notifyInChatWindow(const Jid &AStreamJid, const Jid &AContactJid, const QString &AMessage) const
-{
-	IMessageChatWindow *window = FMessageWidgets!=NULL ? FMessageWidgets->findChatWindow(AStreamJid,AContactJid,true) : NULL;
-	if (window)
-	{
-		IMessageStyleContentOptions options;
-		options.kind = IMessageStyleContentOptions::KindStatus;
-		options.type |= IMessageStyleContentOptions::TypeEvent;
-		options.direction = IMessageStyleContentOptions::DirectionIn;
-		options.time = QDateTime::currentDateTime();
-		window->viewWidget()->appendText(AMessage,options);
-	}
 }
 
 void MessageArchiver::onEngineCapabilitiesChanged(const Jid &AStreamJid)
@@ -3189,16 +2005,6 @@ void MessageArchiver::onSelfCollectionLoaded(const QString &AId, const IArchiveC
 	}
 }
 
-void MessageArchiver::onAccountInserted(IAccount *AAccount)
-{
-	openHistoryOptionsNode(AAccount->accountId());
-}
-
-void MessageArchiver::onAccountRemoved(IAccount *AAccount)
-{
-	closeHistoryOptionsNode(AAccount->accountId());
-}
-
 void MessageArchiver::onXmppStreamOpened(IXmppStream *AXmppStream)
 {
 	if (FStanzaProcessor)
@@ -3209,11 +2015,6 @@ void MessageArchiver::onXmppStreamOpened(IXmppStream *AXmppStream)
 
 		shandle.order = SHO_DEFAULT;
 		shandle.direction = IStanzaHandle::DirectionIn;
-		shandle.conditions.append(SHC_PREFS);
-		shandle.conditions.append(SHC_PREFS_OLD);
-		FSHIPrefs.insert(shandle.streamJid,FStanzaProcessor->insertStanzaHandle(shandle));
-
-		shandle.conditions.clear();
 		shandle.conditions.append(SHC_MESSAGE_BODY);
 		FSHIMessageIn.insert(shandle.streamJid,FStanzaProcessor->insertStanzaHandle(shandle));
 
@@ -3225,83 +2026,27 @@ void MessageArchiver::onXmppStreamOpened(IXmppStream *AXmppStream)
 		// what goes to the wire or the server archive.
 		shandle.order = SHO_MO_ARCHIVER;
 		FSHIMessageOut.insert(shandle.streamJid,FStanzaProcessor->insertStanzaHandle(shandle));
-
-		FSHIMessageBlocks.insert(shandle.streamJid,FStanzaProcessor->insertStanzaHandle(shandle));
 	}
 
 	loadPendingMessages(AXmppStream->streamJid());
-
-	if (FDiscovery == NULL)
-		applyArchivePrefs(AXmppStream->streamJid(),QDomElement());
-
-	ArchiveReplicator *replicator = new ArchiveReplicator(this,AXmppStream->streamJid(),this);
-	FReplicators.insert(AXmppStream->streamJid(),replicator);
+	openArchiveState(AXmppStream->streamJid());
 }
 
 void MessageArchiver::onXmppStreamClosed(IXmppStream *AXmppStream)
 {
 	if (FStanzaProcessor)
 	{
-		FStanzaProcessor->removeStanzaHandle(FSHIPrefs.take(AXmppStream->streamJid()));
 		FStanzaProcessor->removeStanzaHandle(FSHIMessageIn.take(AXmppStream->streamJid()));
 		FStanzaProcessor->removeStanzaHandle(FSHIMessageOut.take(AXmppStream->streamJid()));
 	}
 
 	savePendingMessages(AXmppStream->streamJid());
 
-	FFeatures.remove(AXmppStream->streamJid());
-	FNamespaces.remove(AXmppStream->streamJid());
 	FArchivePrefs.remove(AXmppStream->streamJid());
-	FInStoragePrefs.removeAll(AXmppStream->streamJid());
-	FSessions.remove(AXmppStream->streamJid());
 	clearSyncServerArchive(AXmppStream->streamJid());
 
 	emit archivePrefsChanged(AXmppStream->streamJid());
 	emit archivePrefsClosed(AXmppStream->streamJid());
-}
-
-void MessageArchiver::onXmppStreamAboutToClose(IXmppStream *AXmppStream)
-{
-	ArchiveReplicator *replicator = FReplicators.take(AXmppStream->streamJid());
-	if (replicator)
-		replicator->quitAndDestroy();
-}
-
-void MessageArchiver::onPrivateDataLoadedSaved(const QString &AId, const Jid &AStreamJid, const QDomElement &AElement)
-{
-	if (FPrefsLoadRequests.contains(AId))
-	{
-		LOG_STRM_INFO(AStreamJid,QString("Storage archive prefs loaded, id=%1").arg(AId));
-		FPrefsLoadRequests.remove(AId);
-		applyArchivePrefs(AStreamJid,AElement);
-		emit requestCompleted(AId);
-	}
-	else if (FPrefsSaveRequests.contains(AId))
-	{
-		LOG_STRM_INFO(AStreamJid,QString("Storage archive prefs saved, id=%1").arg(AId));
-		applyArchivePrefs(AStreamJid,AElement);
-		FPrefsSaveRequests.remove(AId);
-
-		if (FRestoreRequests.contains(AId))
-		{
-			LOG_STRM_DEBUG(AStreamJid,QString("Stanza session context restored, id=%1").arg(AId));
-			removeStanzaSessionContext(AStreamJid,FRestoreRequests.take(AId));
-		}
-		else
-		{
-			startSuspendedStanzaSession(AStreamJid,AId);
-		}
-
-		emit requestCompleted(AId);
-	}
-}
-
-void MessageArchiver::onPrivateDataChanged(const Jid &AStreamJid, const QString &ATagName, const QString &ANamespace)
-{
-	if (FInStoragePrefs.contains(AStreamJid) && ATagName==PST_ARCHIVE_PREFS && ANamespace==PSN_ARCHIVE_PREFS)
-	{
-		loadStoragePrefs(AStreamJid);
-	}
 }
 
 void MessageArchiver::onShortcutActivated(const QString &AId, QWidget *AWidget)
@@ -3371,97 +2116,6 @@ void MessageArchiver::onMultiUserContextMenu(IMultiUserChatWindow *AWindow, IMul
 		delete menu;
 }
 
-void MessageArchiver::onSetItemPrefsByAction(bool)
-{
-	Action *action = qobject_cast<Action *>(sender());
-	if (action)
-	{
-		QMap<Jid, IArchiveStreamPrefs> streamPrefs;
-		QStringList streams = action->data(ADR_STREAM_JID).toStringList();
-		QStringList contacts = action->data(ADR_CONTACT_JID).toStringList();
-		for (int i=0; i<streams.count(); i++)
-		{
-			Jid streamJid = streams.at(i);
-			Jid contactJid = contacts.at(i);
-
-			if (!streamPrefs.contains(streamJid))
-				streamPrefs[streamJid] = archivePrefs(streamJid);
-			IArchiveStreamPrefs &prefs = streamPrefs[streamJid];
-
-			QString itemSave = action->data(ADR_ITEM_SAVE).toString();
-			if (!itemSave.isEmpty())
-			{
-				if (streamJid.pBare() != contactJid.pBare())
-				{
-					prefs.itemPrefs[contactJid] = archiveItemPrefs(streamJid,contactJid);
-					prefs.itemPrefs[contactJid].save = itemSave;
-				}
-				else
-				{
-					prefs.defaultPrefs.save = itemSave;
-				}
-			}
-
-			QString itemOTR = action->data(ADR_ITEM_OTR).toString();
-			if (!itemOTR.isEmpty())
-			{
-				if (streamJid.pBare() != contactJid.pBare())
-				{
-					prefs.itemPrefs[contactJid] = archiveItemPrefs(streamJid,contactJid);
-					prefs.itemPrefs[contactJid].otr = itemOTR;
-				}
-				else
-				{
-					prefs.defaultPrefs.otr = itemOTR;
-				}
-			}
-		}
-
-		for (QMap<Jid, IArchiveStreamPrefs>::const_iterator it=streamPrefs.constBegin(); it!=streamPrefs.constEnd(); ++it)
-			setArchivePrefs(it.key(),it.value());
-	}
-}
-
-void MessageArchiver::onSetAutoArchivingByAction(bool)
-{
-	Action *action = qobject_cast<Action *>(sender());
-	if (action)
-	{
-		foreach(const Jid &streamJid, action->data(ADR_STREAM_JID).toStringList())
-			setArchiveAutoSave(streamJid,action->isChecked());
-	}
-}
-
-void MessageArchiver::onRemoveItemPrefsByAction(bool)
-{
-	Action *action = qobject_cast<Action *>(sender());
-	if (action)
-	{
-		QMap<Jid, IArchiveStreamPrefs> streamPrefs;
-		QStringList streams = action->data(ADR_STREAM_JID).toStringList();
-		QStringList contacts = action->data(ADR_CONTACT_JID).toStringList();
-		for (int i=0; i<streams.count(); i++)
-		{
-			if (!isSupported(streams.at(i),NS_ARCHIVE_PREF))
-			{
-				if (!streamPrefs.contains(streams.at(i)))
-					streamPrefs[streams.at(i)] = archivePrefs(streams.at(i));
-				IArchiveStreamPrefs &prefs = streamPrefs[streams.at(i)];
-
-				prefs.itemPrefs[contacts.at(i)].save = QString();
-				prefs.itemPrefs[contacts.at(i)].otr = QString();
-			}
-			else
-			{
-				removeArchiveItemPrefs(streams.at(i),contacts.at(i));
-			}
-		}
-
-		for (QMap<Jid, IArchiveStreamPrefs>::const_iterator it=streamPrefs.constBegin(); it!=streamPrefs.constEnd(); ++it)
-			setArchivePrefs(it.key(),it.value());
-	}
-}
-
 void MessageArchiver::onShowArchiveWindowByAction(bool)
 {
 	Action *action = qobject_cast<Action *>(sender());
@@ -3487,83 +2141,6 @@ void MessageArchiver::onShowArchiveWindowByToolBarAction(bool)
 	}
 }
 
-void MessageArchiver::onShowHistoryOptionsDialogByAction(bool)
-{
-	Action *action = qobject_cast<Action *>(sender());
-	if (FOptionsManager && FAccountManager && action)
-	{
-		Jid streamJid = action->data(ADR_STREAM_JID).toString();
-		IAccount *account = FAccountManager->findAccountByStream(streamJid);
-		if (account)
-		{
-			QString rootId = OPN_ACCOUNTS"."+account->accountId().toString();
-			QString nodeId = QString(OPN_ACCOUNTS_HISTORY).replace("[id]",account->accountId().toString());
-			FOptionsManager->showOptionsDialog(nodeId, rootId);
-		}
-	}
-}
-
-void MessageArchiver::onDiscoveryInfoReceived(const IDiscoInfo &AInfo)
-{
-	if (!FNamespaces.contains(AInfo.streamJid) && !FInStoragePrefs.contains(AInfo.streamJid) && AInfo.node.isEmpty() && AInfo.streamJid.pDomain()==AInfo.contactJid.pFull())
-	{
-		QList<QString> &features = FFeatures[AInfo.streamJid];
-		foreach(const QString &feature, AInfo.features)
-		{
-			if (feature==NS_ARCHIVE || feature==NS_ARCHIVE_OLD)
-				features.append(NS_ARCHIVE);
-			else if (feature==NS_ARCHIVE_AUTO || feature==NS_ARCHIVE_OLD_AUTO)
-				features.append(NS_ARCHIVE_AUTO);
-			else if (feature==NS_ARCHIVE_MANAGE || feature==NS_ARCHIVE_OLD_MANAGE)
-				features.append(NS_ARCHIVE_MANAGE);
-			else if (feature==NS_ARCHIVE_MANUAL || feature==NS_ARCHIVE_OLD_MANUAL)
-				features.append(NS_ARCHIVE_MANUAL);
-			else if (feature==NS_ARCHIVE_PREF || feature==NS_ARCHIVE_OLD_PREF)
-				features.append(NS_ARCHIVE_PREF);
-		}
-
-		if (!features.isEmpty() && !AInfo.features.contains(features.first()))
-			FNamespaces.insert(AInfo.streamJid, NS_ARCHIVE_OLD);
-		else
-			FNamespaces.insert(AInfo.streamJid, NS_ARCHIVE);
-
-		if (features.contains(NS_ARCHIVE_PREF))
-		{
-			loadServerPrefs(AInfo.streamJid);
-		}
-		else if (features.contains(NS_ARCHIVE_AUTO))
-		{
-			FInStoragePrefs.append(AInfo.streamJid);
-			applyArchivePrefs(AInfo.streamJid,QDomElement());
-		}
-		else
-		{
-			applyArchivePrefs(AInfo.streamJid,QDomElement());
-		}
-	}
-}
-
-void MessageArchiver::onStanzaSessionActivated(const IStanzaSession &ASession)
-{
-	bool isOTR = isOTRStanzaSession(ASession);
-	if (!isOTR && FSessions.value(ASession.streamJid).contains(ASession.contactJid))
-		restoreStanzaSessionContext(ASession.streamJid,ASession.sessionId);
-	notifyInChatWindow(ASession.streamJid,ASession.contactJid,tr("Session negotiated: message logging %1").arg(isOTR ? tr("disallowed") : tr("allowed")));
-}
-
-void MessageArchiver::onStanzaSessionTerminated(const IStanzaSession &ASession)
-{
-	if (FSessions.value(ASession.streamJid).contains(ASession.contactJid))
-	{
-		restoreStanzaSessionContext(ASession.streamJid,ASession.sessionId);
-		FSessions[ASession.streamJid].remove(ASession.contactJid);
-	}
-	if (ASession.error.isNull())
-		notifyInChatWindow(ASession.streamJid,ASession.contactJid,tr("Session terminated"));
-	else
-		notifyInChatWindow(ASession.streamJid,ASession.contactJid,tr("Session failed: %1").arg(ASession.error.errorMessage()));
-}
-
 void MessageArchiver::onToolBarWidgetCreated(IMessageToolBarWidget *AWidget)
 {
 	Action *action = new Action(AWidget->toolBarChanger()->toolBar());
@@ -3571,19 +2148,30 @@ void MessageArchiver::onToolBarWidgetCreated(IMessageToolBarWidget *AWidget)
 	action->setIcon(RSR_STORAGE_MENUICONS,MNI_HISTORY);
 	action->setShortcutId(SCT_MESSAGEWINDOWS_SHOWHISTORY);
 	connect(action,SIGNAL(triggered(bool)),SLOT(onShowArchiveWindowByToolBarAction(bool)));
-	QToolButton *historyButton = AWidget->toolBarChanger()->insertAction(action,TBG_MWTBW_ARCHIVE_VIEW);
-
-	ChatWindowMenu *historyMenu = new ChatWindowMenu(this,AWidget,AWidget->toolBarChanger()->toolBar());
-	historyButton->setMenu(historyMenu);
-	historyButton->setPopupMode(QToolButton::MenuButtonPopup);
+	AWidget->toolBarChanger()->insertAction(action,TBG_MWTBW_ARCHIVE_VIEW);
 }
 
 void MessageArchiver::onOptionsChanged(const OptionsNode &ANode)
 {
-	if (ANode.cleanPath() == OPV_HISTORY_ENGINE_ENABLED)
+	const QString path = ANode.cleanPath();
+	if (path == OPV_HISTORY_LOCALSTORE || path == OPV_HISTORY_LOCALFORMAT)
 	{
-		QUuid id(ANode.parent().nspace());
-		emit archiveEngineEnableChanged(id,ANode.value().toBool());
+		// Switching the local backend or its format leaves a gap: the messages
+		// of the switched period live only in the backend that was active then.
+		// Drop the server sync markers of every account so the next connect
+		// re-walks the archive into the newly active backend; the row-level and
+		// stanza-id dedup keep the re-download cheap for what it already has.
+		emit totalCapabilitiesChanged(Jid::null);
+		if (FAccountManager!=NULL)
+		{
+			foreach(IAccount *account, FAccountManager->accounts())
+				account->optionsNode().setValue(QString(),ARCHIVE_SYNC_OPTION);
+			LOG_INFO("Local history backend changed, the server archive will be re-synchronized on the next connect");
+		}
+	}
+	else if (path == OPV_HISTORY_ENGINE_ENABLED)
+	{
+		emit archiveEngineEnableChanged(QUuid(ANode.parent().nspace()),ANode.value().toBool());
 		emit totalCapabilitiesChanged(Jid::null);
 	}
 }

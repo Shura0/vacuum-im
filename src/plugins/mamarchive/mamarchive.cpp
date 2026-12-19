@@ -304,12 +304,6 @@ QString MamArchive::removeCollections(const Jid &AStreamJid, const IArchiveReque
 	return QString();
 }
 
-QString MamArchive::loadModifications(const Jid &AStreamJid, const QDateTime &AStart, int ACount, const QString &ANextRef)
-{
-	Q_UNUSED(AStreamJid); Q_UNUSED(AStart); Q_UNUSED(ACount); Q_UNUSED(ANextRef);
-	return QString();
-}
-
 QString MamArchive::mamNamespace(const Jid &AStreamJid) const
 {
 	if (FDiscovery!=NULL && AStreamJid.isValid())
@@ -491,14 +485,22 @@ void MamArchive::appendStanzaResult(const Jid &AStreamJid, const QDomElement &AR
 		QDomElement forwarded = Stanza::findElement(AResultElem,"forwarded",NS_MESSAGE_FORWARD);
 		QDomElement messageElem = forwarded.firstChildElement("message");
 		if (!messageElem.isNull())
-			FQueries[queryId].messages.append(resultToMessage(AStreamJid,forwarded,messageElem));
+			FQueries[queryId].messages.append(resultToMessage(AStreamJid,AResultElem,forwarded,messageElem));
 	}
 }
 
-Message MamArchive::resultToMessage(const Jid &AStreamJid, const QDomElement &AForwarded, const QDomElement &AMessageElem) const
+Message MamArchive::resultToMessage(const Jid &AStreamJid, const QDomElement &AResultElem,
+	const QDomElement &AForwarded, const QDomElement &AMessageElem) const
 {
 	Stanza stanza(AMessageElem);
 	Message message(stanza);
+
+	// The archive id is only present on the <result/> wrapper; keep it on the
+	// message so the local store can dedup MAM replays by server id and record
+	// coverage ranges of what was fetched.
+	const QString archiveId = AResultElem.attribute(QStringLiteral("id"));
+	if (!archiveId.isEmpty())
+		message.setData(MDR_MESSAGE_ARCHIVE_ID,archiveId);
 
 	QDomElement delay = Stanza::findElement(AForwarded,"delay",NS_XMPP_DELAY);
 	QDateTime dateTime = DateTime(delay.attribute("stamp")).toLocal();
@@ -522,7 +524,7 @@ Jid MamArchive::messagePartner(const Jid &AStreamJid, const Message &AMessage) c
 QList<IArchiveHeader> MamArchive::groupHeaders(const Jid &AStreamJid, const QList<Message> &AMessages)
 {
 	QList<Message> sorted = AMessages;
-	std::sort(sorted.begin(),sorted.end(),qLess<Message>());
+	std::stable_sort(sorted.begin(),sorted.end(),qLess<Message>());
 
 	// Some servers return the boundary results of a page twice when the query
 	// is paged with the rsm item id, drop the copies before grouping.

@@ -66,6 +66,7 @@ struct IMessageStyleContentOptions
 		status = StatusEmpty;
 		direction = DirectionIn;
 		noScroll = false;
+		edited = false;
 	}
 	int kind;
 	int type;
@@ -79,6 +80,10 @@ struct IMessageStyleContentOptions
 	// message is known: the handlers of the history replay need it because
 	// the message editors are not called for the loaded archive messages.
 	QString replacesMessageId;
+	// True for a message whose text is a resolved XEP-0308 correction. It asks
+	// for the "edited" mark without running the in-place patch: the store has
+	// already collapsed the correction chain into one visible row.
+	bool edited;
 	QString timeFormat;
 	QString senderId;
 	QString senderName;

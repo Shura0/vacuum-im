@@ -1,4 +1,5 @@
 #include "omemo.h"
+#include "omemomessageroles.h"
 
 #include <definitions/actiongroups.h>
 #include <definitions/menuicons.h>
@@ -26,6 +27,7 @@
 #include <QFileDialog>
 #include <QFile>
 #include <QFontMetricsF>
+#include <QHash>
 #include <QRegularExpression>
 #include <QUrl>
 #include <QPainter>
@@ -132,8 +134,7 @@ static void rebuildOmemoMessage(Message &AMessage, const QString &ABody)
 	const QString threadId = AMessage.threadId();
 	const QString lang = AMessage.defLang();
 	const QDateTime dateTime = AMessage.dateTime();
-	const QVariant directionData = AMessage.data(MDR_MESSAGE_DIRECTION);
-	const QVariant messageIdData = AMessage.data(MDR_MESSAGE_ID);
+	const QHash<int,QVariant> savedRoles = omemoPreservedRoles(AMessage);
 
 	// The elements are copied out of the original tree before the message is
 	// replaced: they are cloned, so the shared archive document is not touched.
@@ -160,10 +161,7 @@ static void rebuildOmemoMessage(Message &AMessage, const QString &ABody)
 	rebuilt.setDefLang(lang);
 	rebuilt.setDateTime(dateTime);
 	rebuilt.setBody(ABody);
-	if (!directionData.isNull())
-		rebuilt.setData(MDR_MESSAGE_DIRECTION,directionData);
-	if (!messageIdData.isNull())
-		rebuilt.setData(MDR_MESSAGE_ID,messageIdData);
+	rebuilt.setData(savedRoles);
 
 	for (QList<QDomNode>::const_iterator it=clearTextList.constBegin(); it!=clearTextList.constEnd(); ++it)
 		rebuilt.stanza().element().appendChild(*it);
@@ -201,6 +199,7 @@ Omemo::Omemo() :
 	FMessageProcessor(nullptr),
 	FMessageWidgets(nullptr),
 	FOptionsManager(nullptr),
+	FMessageStore(nullptr),
 	FAttachments(nullptr),
 	FMessageContextManager(nullptr),
 	FMediaConsumerActive(false),
@@ -294,6 +293,13 @@ bool Omemo::initConnections(IPluginManager *APluginManager, int &AInitOrder)
 	if (plugin != nullptr)
 		FOptionsManager = qobject_cast<IOptionsManager *>(plugin->instance());
 
+	// Optional: when the SQL message store plugin is disabled, plaintext
+	// recovery of replayed archive copies keeps working from the in-session
+	// cache and re-decryption, exactly as before the store existed.
+	plugin = APluginManager->pluginInterface(QStringLiteral("IMessageStore")).value(0,nullptr);
+	if (plugin != nullptr)
+		FMessageStore = qobject_cast<IMessageStore *>(plugin->instance());
+
 	// The plugins we unregister from at destruction may already be dead by then
 	// (shutdown order is not guaranteed), so drop the pointers as soon as the
 	// owning plugin object is destroyed.  ~Omemo() then becomes a no-op.
@@ -382,6 +388,7 @@ void Omemo::onAccountInserted(IAccount *AAccount)
 		return;
 
 	OmemoAccount *account = new OmemoAccount(this,AAccount,FStanzaProcessor,FPepManager);
+	account->setMessageStore(FMessageStore);
 	connect(account,SIGNAL(error(QString)),this,SLOT(onAccountError(QString)));
 	connect(account,&OmemoAccount::stateChanged,this,[this,account](const QString &AJid){
 		onAccountStateChanged(account,AJid);
@@ -654,7 +661,7 @@ bool Omemo::messageReadWrite(int AOrder, const Jid &AStreamJid, Message &AMessag
 			&& account->isChatEnabled(AMessage.toJid().bare())
 			&& body.contains(QStringLiteral("aesgcm://")))
 		{
-			account->cacheMessage(AMessage.id(),body.toUtf8());
+			account->cacheMessage(AMessage.id(),body.toUtf8(),AMessage.toJid());
 			const QString sanitized = sanitizeOmemoBody(account,body,true);
 			if (!sanitized.isEmpty() && sanitized != body)
 				replaceBody(AMessage.stanza(),sanitized);
@@ -711,7 +718,7 @@ bool Omemo::decryptMessage(const Jid &AStreamJid, Message &AMessage, int ADirect
 		// value, making the message invisible in the chat window.
 		QByteArray cached;
 		const QString payloadKey = omemoPayloadKey(encrypted);
-		bool fromCache = account != nullptr && account->cachedMessage(AMessage.id(),cached);
+		bool fromCache = account != nullptr && account->cachedMessage(AMessage.id(),cached,Jid(contact));
 		if (!fromCache && !payloadKey.isEmpty())
 			fromCache = account != nullptr && account->cachedMessage(payloadKey,cached);
 		if (!fromCache)
@@ -750,7 +757,7 @@ bool Omemo::decryptMessage(const Jid &AStreamJid, Message &AMessage, int ADirect
 			|| archiveBody.contains(QStringLiteral("I sent you an OMEMO encrypted message"))))
 	{
 		QByteArray cached;
-		bool fromCache = account->cachedMessage(AMessage.id(),cached);
+		bool fromCache = account->cachedMessage(AMessage.id(),cached,Jid(contact));
 		if (!fromCache)
 			cached = cachedOmemoTimeMessage(account,contact,AMessage.dateTime());
 		if (fromCache || !cached.isEmpty())
@@ -1021,7 +1028,7 @@ bool Omemo::processInbound(const Jid &AStreamJid, Stanza &AStanza, QString *APla
 		QString plainText = sanitizeOmemoBody(account,QString::fromUtf8(plain),true);
 		const QByteArray sanitized = plainText.toUtf8();
 
-		account->cacheMessage(messageId,sanitized);
+		account->cacheMessage(messageId,sanitized,Jid(sender));
 		const QString payloadKey = omemoPayloadKey(encrypted);
 		if (!payloadKey.isEmpty())
 			account->cacheMessage(payloadKey,sanitized);
@@ -1035,6 +1042,21 @@ bool Omemo::processInbound(const Jid &AStreamJid, Stanza &AStanza, QString *APla
 			? StatusBlocked : StatusEncrypted;
 		setMessageStatus(messageId,status);
 		markStanzaStatus(AStanza,status);
+		// The message store and the history re-read want the sender device after
+		// decryption has removed the envelope, so pin it to the status marker
+		// while the header is still at hand. The payload hash lets the SQL store
+		// match archive copies whose stanza ids were re-assigned by the server.
+		const quint32 senderDevice = encrypted.firstChildElement(QStringLiteral("header"))
+			.attribute(QStringLiteral("sid")).toUInt();
+		const QString payloadHash = omemoPayloadKey(encrypted);
+		QDomElement statusMarker = AStanza.firstElement(QStringLiteral("omemo"),QString::fromLatin1(OMEMO_NS_STATUS));
+		if (!statusMarker.isNull())
+		{
+			if (senderDevice != 0)
+				statusMarker.setAttribute(QStringLiteral("device"),QString::number(senderDevice));
+			if (!payloadHash.isEmpty())
+				statusMarker.setAttribute(QStringLiteral("payload"),payloadHash.mid(QByteArrayLiteral("payload:").size()));
+		}
 		LOG_STRM_DEBUG(AStreamJid,QString("OMEMO message decrypted, from=%1").arg(sender));
 		return true;
 	}
@@ -1145,7 +1167,7 @@ bool Omemo::processOutbound(const Jid &AStreamJid, Stanza &AStanza)
 
 	QByteArray plain = AStanza.firstElement(QStringLiteral("body")).text().toUtf8();
 	QByteArray cached;
-	if (account->cachedMessage(messageId,cached) && cached.contains("aesgcm://"))
+	if (account->cachedMessage(messageId,cached,Jid(contactJid)) && cached.contains("aesgcm://"))
 		plain = cached;
 	if (!encryptStanza(account,contactJid,AStanza,plain))
 	{
@@ -1156,7 +1178,7 @@ bool Omemo::processOutbound(const Jid &AStreamJid, Stanza &AStanza)
 		return true;
 	}
 
-	account->cacheMessage(messageId,plain);
+	account->cacheMessage(messageId,plain,Jid(contactJid));
 	const QDomElement encrypted = AStanza.firstElement(QStringLiteral("encrypted"),QString::fromLatin1(OMEMO_NS));
 	const QString payloadKey = omemoPayloadKey(encrypted);
 	if (!payloadKey.isEmpty())
@@ -1283,7 +1305,7 @@ void Omemo::flushPending(OmemoAccount *AAccount, const QString &AJid)
 		Stanza stanza = message.stanza;
 		QByteArray plain = stanza.firstElement(QStringLiteral("body")).text().toUtf8();
 		QByteArray cached;
-		if (AAccount->cachedMessage(stanza.id(),cached) && cached.contains("aesgcm://"))
+		if (AAccount->cachedMessage(stanza.id(),cached,Jid(contactJid)) && cached.contains("aesgcm://"))
 			plain = cached;
 		if (!encryptStanza(AAccount,contactJid,stanza,plain))
 		{
@@ -1291,7 +1313,7 @@ void Omemo::flushPending(OmemoAccount *AAccount, const QString &AJid)
 			setMessageStatus(stanza.id(),StatusFailed);
 			continue;
 		}
-		AAccount->cacheMessage(stanza.id(),plain);
+		AAccount->cacheMessage(stanza.id(),plain,Jid(contactJid));
 		setMessageStatus(stanza.id(),StatusEncrypted);
 		markStanzaStatus(stanza,StatusEncrypted);
 		if (!sendRaw(message.streamJid,stanza))

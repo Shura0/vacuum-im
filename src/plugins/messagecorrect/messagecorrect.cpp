@@ -53,6 +53,9 @@ static QString contentToken(quint64 &ASeed)
 	ASeed++;
 	QString token;
 	quint64 seed = ASeed;
+	// Six digits; the patch searches for the token from the end of the
+	// previous content (see patchCorrectedMessage) because a token can also
+	// occur earlier as a substring straddling two adjacent older tokens.
 	for (int i=0; i<6; i++)
 	{
 		token += QChar(keys[seed % KeyCount]);
@@ -81,6 +84,18 @@ static const QTextFrame *contentFrame(QTextDocument *ADocument, int APosition)
 	if (frame == NULL || frame == ADocument->rootFrame())
 		return NULL;
 	return frame;
+}
+
+// The slot tokens are short zero-width runs and one can also occur earlier as
+// a substring straddling two neighbouring older tokens. Resolving a slot from
+// the document start finds that stale occurrence instead of the real one; the
+// real token of any earlier slot is the LAST occurrence before the next known
+// slot, so search backwards from there.
+static QTextCursor findTokenBefore(QTextDocument *ADocument, const QString &AToken, int ABefore)
+{
+	QTextCursor from(ADocument);
+	from.setPosition(qMin(ABefore,ADocument->characterCount()-1));
+	return ADocument->find(AToken,from,QTextDocument::FindBackward);
 }
 
 // The position right after the whole content block holding the given position.
@@ -148,14 +163,36 @@ static QString displayedMarkerToken(const QString &AMessageId)
 	return token;
 }
 
+static QString pencilHtml()
+{
+	return QString("<span class=\"%1\">&#9998;</span>").arg(MSMC_MARK_EDITED);
+}
+
+// Invisible locator for the pencil contributed through the marks slot. It is
+// removed by the deferred alignment pass; the extra leading key keeps it
+// distinct from the receipt locators of the same message.
+static QString editedLocator(const QString &AMessageId)
+{
+	quint32 hash = qHash(AMessageId) ^ 0x51656d69;
+	QString locator;
+	static const ushort keys[] = {0x200B,0x200C,0x200D,0x2060,0x2061,0x2062,0x2063};
+	const int keyCount = sizeof(keys)/sizeof(keys[0]);
+	locator += QChar(0x2060);
+	for (int i=0; i<6; i++)
+	{
+		locator += QChar(keys[hash % keyCount]);
+		hash >>= 3;
+	}
+	return locator;
+}
+
 // Appends the note about the edited version: a pencil glyph at the right
 // border of the message line, the same way the receipt and chat marker
 // glyphs of the other plugins are aligned.
-static void appendEditedNote(QTextBrowser *ABrowser, QTextCursor &ACursor)
+static void placeEditedMark(QTextBrowser *ABrowser, QTextCursor &ACursor)
 {
 	const qreal usableWidth = ABrowser->viewport()->width() - 2*ABrowser->document()->documentMargin();
 	const qreal pencilWidth = QFontMetricsF(ABrowser->font()).horizontalAdvance(QChar(0x270E)) + 4;
-	const QString pencilHtml = QString("<span class=\"%1\">&#9998;</span>").arg(MSMC_MARK_EDITED);
 
 	QTextBlockFormat blockFormat = ACursor.blockFormat();
 	QList<QTextOption::Tab> tabs = blockFormat.tabPositions();
@@ -192,7 +229,12 @@ static void appendEditedNote(QTextBrowser *ABrowser, QTextCursor &ACursor)
 		// The line is too narrow for the tab alignment.
 		ACursor.insertText(QString(" "));
 	}
-	ACursor.insertHtml(pencilHtml);
+}
+
+static void appendEditedNote(QTextBrowser *ABrowser, QTextCursor &ACursor)
+{
+	placeEditedMark(ABrowser,ACursor);
+	ACursor.insertHtml(pencilHtml());
 }
 
 MessageCorrect::MessageCorrect()
@@ -746,7 +788,35 @@ QString MessageCorrect::messageStyleContentSlot(int AOrder, QWidget *AWidget, co
 	// The invisible token pins the end of every content, so it has to be
 	// contributed even when the style has no slot: the engine appends it to
 	// the message body in that case.
-	return registerContentSlot(browser,AOptions.messageId,AOptions.replacesMessageId);
+	QString html = registerContentSlot(browser,AOptions.messageId,AOptions.replacesMessageId);
+
+	// A store row already carries the final text of a resolved correction. It
+	// has no <replace> to patch, so only the edited mark is contributed here
+	// and aligned in the same deferred pass the other marks use.
+	if (AOptions.edited && !AOptions.messageId.isEmpty())
+	{
+		const QString locator = editedLocator(AOptions.messageId);
+		html += pencilHtml() + locator;
+		QPointer<QWidget> widget = AWidget;
+		QTimer::singleShot(0,this,[this,widget,locator]() {
+			QTextBrowser *browser = qobject_cast<QTextBrowser *>(widget.data());
+			if (browser == NULL)
+				return;
+			QTextDocument *document = browser->document();
+			QTextCursor found = document->find(locator);
+			if (found.isNull())
+				return;
+			const int glyphPos = found.selectionStart()-1;
+			QTextCursor cleanup(document);
+			cleanup.setPosition(glyphPos+1);
+			cleanup.setPosition(found.selectionEnd(),QTextCursor::KeepAnchor);
+			cleanup.removeSelectedText();     // no invisible marker stays in the document
+			QTextCursor cursor(document);
+			cursor.setPosition(glyphPos);
+			placeEditedMark(browser,cursor);
+		});
+	}
+	return html;
 }
 
 bool MessageCorrect::patchCorrectedMessage(QTextBrowser *ABrowser, ContentTrace *ATrace, const QString &AMessageId)
@@ -786,7 +856,17 @@ bool MessageCorrect::patchCorrectedMessage(QTextBrowser *ABrowser, ContentTrace 
 	}
 
 	QTextDocument *document = ABrowser->document();
-	QTextCursor prevToken = document->find(ATrace->slotList.at(appendIndex-1).endToken);
+	// Resolve the slots backwards from the end of the document: the appended
+	// correction is the last content, and every earlier slot must be the last
+	// occurrence of its token before the next resolved one. A forward search
+	// would pick a stale straddling match near the top of the view.
+	QTextCursor newToken = findTokenBefore(document,ATrace->slotList.at(appendIndex).endToken,document->characterCount());
+	if (newToken.isNull())
+	{
+		LOG_INFO(QString("[MessageCorrect] patch fallback: appended content token missing, id=%1").arg(AMessageId));
+		return false;
+	}
+	QTextCursor prevToken = findTokenBefore(document,ATrace->slotList.at(appendIndex-1).endToken,newToken.selectionStart());
 	if (prevToken.isNull())
 	{
 		LOG_INFO(QString("[MessageCorrect] patch fallback: previous content token missing, id=%1").arg(AMessageId));
@@ -819,19 +899,17 @@ bool MessageCorrect::patchCorrectedMessage(QTextBrowser *ABrowser, ContentTrace 
 		return false;
 	}
 
-	QTextCursor targetEndToken = document->find(ATrace->slotList.at(targetIndex).endToken);
-	QTextCursor newToken = document->find(ATrace->slotList.at(appendIndex).endToken);
-	if (targetEndToken.isNull() || newToken.isNull())
+	QTextCursor targetEndToken = findTokenBefore(document,ATrace->slotList.at(targetIndex).endToken,newToken.selectionStart());
+
+	// The appended block begins right after the previous content.
+	const int prevRegionEnd = contentRegionEnd(document,prevToken.selectionEnd());
+	const int appendContentStart = qMax(prevRegionEnd,
+	                                    contentRegionStart(document,newToken.selectionStart()));
+	if (targetEndToken.isNull())
 	{
 		LOG_INFO(QString("[MessageCorrect] patch fallback: target tokens missing, id=%1").arg(AMessageId));
 		return false;
 	}
-
-	// The appended block is bounded by its own content frame: the previous
-	// content carries the trailing marks of the other plugins (the receipt and
-	// the chat marker tokens, the reaction chips table, the image gallery)
-	// after its end token, and a range starting in the middle of the previous
-	// frame makes Qt drop that whole frame together with the message above.
 	QTextBlock oldBodyBlock = document->findBlock(targetEndToken.selectionStart());
 	const int oldBlockEnd = oldBodyBlock.isValid() ? oldBodyBlock.position()+oldBodyBlock.length()-1 : targetEndToken.selectionStart();
 	QTextBlock newBodyBlock = document->findBlock(newToken.selectionStart());
@@ -846,8 +924,6 @@ bool MessageCorrect::patchCorrectedMessage(QTextBrowser *ABrowser, ContentTrace 
 	// message, a sent message echo, the next correction of the same
 	// thread). That content must survive the patch, so the appended block
 	// is bounded by its own content frame instead of by the document end.
-	const int appendContentStart = qMax(contentRegionEnd(document,prevToken.selectionEnd()),
-	                                    contentRegionStart(document,newToken.selectionStart()));
 	const int appendContentEnd = qMax(contentRegionEnd(document,newToken.selectionStart()),
 	                                   newBodyBlock.isValid() ? newBodyBlock.position()+newBodyBlock.length() : document->characterCount());
 
@@ -862,7 +938,7 @@ bool MessageCorrect::patchCorrectedMessage(QTextBrowser *ABrowser, ContentTrace 
 	int targetBlockStart = 0;
 	if (targetIndex > 0)
 	{
-		const QTextCursor prevContentToken = document->find(ATrace->slotList.at(targetIndex-1).endToken);
+		const QTextCursor prevContentToken = findTokenBefore(document,ATrace->slotList.at(targetIndex-1).endToken,targetEndToken.selectionStart());
 		targetBlockStart = prevContentToken.isNull() ? 0 : contentRegionEnd(document,prevContentToken.selectionEnd());
 	}
 
@@ -871,8 +947,9 @@ bool MessageCorrect::patchCorrectedMessage(QTextBrowser *ABrowser, ContentTrace 
 	// the target instead of the target itself.
 	if (appendContentStart >= appendContentEnd || targetBlockStart >= oldBlockEnd)
 	{
-		LOG_INFO(QString("[MessageCorrect] patch fallback: content bounds are inconsistent, id=%1, appended=%2-%3, target=%4-%5")
-		         .arg(AMessageId).arg(appendContentStart).arg(appendContentEnd).arg(targetBlockStart).arg(oldBlockEnd));
+		LOG_INFO(QString("[MessageCorrect] patch fallback: content bounds are inconsistent, id=%1, appended=%2-%3, target=%4-%5, prev=%6, new=%7, size=%8")
+		         .arg(AMessageId).arg(appendContentStart).arg(appendContentEnd).arg(targetBlockStart).arg(oldBlockEnd)
+		         .arg(prevToken.selectionStart()).arg(newToken.selectionStart()).arg(document->characterCount()));
 		return false;
 	}
 
