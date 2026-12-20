@@ -64,6 +64,8 @@ MessageChatMarkers::MessageChatMarkers()
 
 MessageChatMarkers::~MessageChatMarkers()
 {
+	if (FMessageProcessor)
+		FMessageProcessor->removeMessageEditor(MEO_DEFAULT,this);
 	if (FMessageWidgets)
 		FMessageWidgets->removeStyleHandler(MSHO_MESSAGECHATMARKERS,this);
 	if (FOptionsManager)

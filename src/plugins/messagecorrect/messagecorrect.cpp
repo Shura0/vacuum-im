@@ -251,6 +251,8 @@ MessageCorrect::MessageCorrect()
 
 MessageCorrect::~MessageCorrect()
 {
+	if (FMessageProcessor)
+		FMessageProcessor->removeMessageEditor(MEO_MESSAGECORRECT,this);
 	if (FMessageWidgets)
 		FMessageWidgets->removeStyleHandler(MSHO_MESSAGECORRECT,this);
 	if (FOptionsManager)

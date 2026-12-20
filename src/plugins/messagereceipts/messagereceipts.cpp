@@ -79,6 +79,8 @@ MessageReceipts::MessageReceipts()
 
 MessageReceipts::~MessageReceipts()
 {
+	if (FMessageProcessor)
+		FMessageProcessor->removeMessageEditor(MEO_DEFAULT,this);
 	if (FMessageWidgets)
 		FMessageWidgets->removeStyleHandler(MSHO_MESSAGERECEIPTS,this);
 }

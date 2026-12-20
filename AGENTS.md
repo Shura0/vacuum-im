@@ -200,6 +200,7 @@ Outputs land in `build/plugins/*.so` and `build/` (loader). Plugins install to
   (U+200B..U+200D, U+2060..U+206F) are tolerated because both platforms'
   fonts cover them.
 - `IPluginInfo::dependences` are **plugin UUIDs**, not interface UUIDs — e.g. the store provider is `SQLMESSAGESTORE_UUID`, while `IMESSAGESTORE_UUID` is only its interface constant. An unsatisfiable dependency silently skips the plugin at load ("Dependencies not found for plugin"); to use an optional interface, find it with `pluginInterface("I<Name>")` in `initConnections()` and guard the pointer instead of declaring a dependency.
+- A plugin that registers a callback in another plugin's registry **must unregister it in its destructor**. `messagereceipts`, `messagechatmarkers` and `messagecorrect` registered `IMessageEditor` but never called `removeMessageEditor`, so a plugin restart/unload left a dangling pointer in `MessageProcessor`'s editor map and the next send crashed in a virtual call. Follow the pattern of `messagedisplayedsync`/`omemo`/`multiuserchat`, which remove their editors, style handlers and PEP handlers on destruction.
 - Plugin sources are listed explicitly in each plugin's `.cmake`
   (`<name>.cmake`), not globbed — add new files there.
 - New plugin scaffolding: `src/plugins/newplugin.sh` (+ `.bat`), registered in
