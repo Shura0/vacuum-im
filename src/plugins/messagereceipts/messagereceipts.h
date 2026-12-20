@@ -6,10 +6,11 @@
 #include <QSet>
 #include <QHash>
 #include <QDateTime>
-#include <QTimer>
 #include <interfaces/ipluginmanager.h>
 #include <interfaces/imessageprocessor.h>
 #include <interfaces/imessagestylemanager.h>
+#include <interfaces/imessagestore.h>
+#include <definitions/messagedataroles.h>
 #include <interfaces/istanzaprocessor.h>
 #include <interfaces/iservicediscovery.h>
 #include <interfaces/ixmppstreammanager.h>
@@ -54,16 +55,6 @@ signals:
 	void messageReceiptRequested(const Jid &AStreamJid, const Message &AMessage);
 	void messageReceiptReceived(const Jid &AStreamJid, const QString &AMessageId, const Jid &AContactJid);
 protected:
-	enum MarkerState {
-		MarkerPending,
-		MarkerDelivered
-	};
-	struct MarkerRecord
-	{
-		QString chatKey;
-		qint64 time;
-		int state;
-	};
 	bool isOutgoingRequestable(const Jid &AStreamJid, const Message &AMessage) const;
 	bool isReceiptRequest(const Jid &AStreamJid, const Message &AMessage) const;
 	void sendMessageReceipt(const Jid &AStreamJid, const Message &AMessage) const;
@@ -72,16 +63,6 @@ protected:
 	void applyReceiptMark(QTextBrowser *ABrowser, const QString &AMessageId, bool ADelivered) const;
 	bool findReceiptToken(QTextBrowser *ABrowser, const QString &AMessageId,
 		const QString &AToken, QTextCursor &AFound) const;
-	// Persistent state of the delivery marks. It is stored separately from the
-	// history archive because a receipt arrives after the message was saved.
-	QString markerStateFilePath() const;
-	void loadMarkerRecords();
-	void scheduleMarkerRecordsSave();
-	void saveMarkerRecords() const;
-	void pruneMarkerRecords();
-	void setMarkerRecord(const Jid &AStreamJid, const Jid &AContactJid, const QString &AMessageId, const QDateTime &ATime, int AState);
-	bool markerRecordState(const QString &AMessageId, int &AState);
-	static QString markerChatKey(const Jid &AStreamJid, const Jid &AContactJid);
 private:
 	IPluginManager *FPluginManager;
 	IStanzaProcessor *FStanzaProcessor;
@@ -89,14 +70,12 @@ private:
 	IMessageProcessor *FMessageProcessor;
 	IMessageWidgets *FMessageWidgets;
 	IMessageDocumentContextManager *FMessageContextManager;
+	IMessageStore *FMessageStore;
 private:
-	bool FMarkerRecordsLoaded;
-	QHash<QString, MarkerRecord> FMarkerRecords;
 	// The document context of each rendered message whose mark carries a
 	// locator. The cursor follows the message through edits and lets a later
 	// receipt patch search inside this message instead of the whole document.
 	QHash<QString, MessageDocumentContext> FMarkContexts;
-	QTimer FSaveTimer;
 	mutable QSet<QString> FRequestedDisco;
 };
 

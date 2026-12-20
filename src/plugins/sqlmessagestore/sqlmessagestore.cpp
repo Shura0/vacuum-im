@@ -4,6 +4,11 @@
 #include <QThread>
 #include <QDir>
 #include <QDomElement>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
 #include <QTimer>
 #include <QUuid>
 #include <QVariantList>
@@ -36,6 +41,7 @@ SqlMessageStore::SqlMessageStore()
 	FPluginManager = NULL;
 	FArchiver = NULL;
 	FOptionsManager = NULL;
+	FMarksMigrated = false;
 	FStore = new StoreDatabase(this);
 	connect(FStore,SIGNAL(readyChanged(bool)),SLOT(onStoreReadyChanged(bool)));
 	FWriteTimer.setSingleShot(true);
@@ -723,6 +729,61 @@ void SqlMessageStore::onStoreReadyChanged(bool AReady)
 		waitWrites();   // never leave queued rows behind when the DB closes
 	emit readyChanged(AReady);
 	if (AReady)
+	{
+		migrateMarkStates();
 		emit capabilitiesChanged(Jid::null);
+	}
+}
+
+void SqlMessageStore::migrateMarkStates()
+{
+	if (FMarksMigrated)
+		return;
+	FMarksMigrated = true;
+	QString dir = Options::filesPath();
+	if (dir.isEmpty() && FPluginManager != NULL)
+		dir = FPluginManager->homePath();
+	if (dir.isEmpty())
+		return;
+
+	const QString files[] = { QStringLiteral("messagereceipts.state"),
+		QStringLiteral("messagechatmarkers.state") };
+	for (const QString &file : files)
+	{
+		QFile state(dir+"/"+file);
+		if (!state.open(QIODevice::ReadOnly))
+			continue;
+		QJsonParseError error;
+		const QJsonDocument doc = QJsonDocument::fromJson(state.readAll(),&error);
+		if (error.error != QJsonParseError::NoError || !doc.isObject())
+		{
+			LOG_WARNING(QString("Failed to parse %1 for mark migration: %2").arg(file,error.errorString()));
+			continue;
+		}
+		const bool receipts = file == QStringLiteral("messagereceipts.state");
+		int migrated = 0;
+		foreach (const QJsonValue &value, doc.object().value(QStringLiteral("messages")).toArray())
+		{
+			const QJsonObject object = value.toObject();
+			const QString messageId = object.value(QStringLiteral("id")).toString();
+			const QStringList key = object.value(QStringLiteral("chat")).toString().split('\n');
+			if (messageId.isEmpty() || key.count() != 2)
+				continue;
+			// Both plugins used 0 for pending/requested and 1 for confirmed.
+			const bool confirmed = object.value(QStringLiteral("state")).toInt() != 0;
+			const qint64 seconds = (qint64)object.value(QStringLiteral("time")).toDouble();
+			const QDateTime when = QDateTime::fromSecsSinceEpoch(seconds>0 ? seconds
+				: QDateTime::currentSecsSinceEpoch());
+			const Jid stream(key.at(0)), contact(key.at(1));
+			const bool applied = receipts
+				? setMessageReceipt(stream,contact,messageId,
+					confirmed ? IMessageStore::ReceiptDelivered : IMessageStore::ReceiptRequested,when)
+				: setMessageDisplayed(stream,contact,messageId,
+					confirmed ? IMessageStore::Displayed : IMessageStore::DisplayMarkable,when);
+			if (applied)
+				migrated++;
+		}
+		LOG_INFO(QString("Message store: migrated %1 marks from %2").arg(migrated).arg(file));
+	}
 }
 

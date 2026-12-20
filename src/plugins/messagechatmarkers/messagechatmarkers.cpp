@@ -18,12 +18,6 @@
 #include <QFont>
 #include <QColor>
 #include <QTimer>
-#include <QFile>
-#include <QSaveFile>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <algorithm>
 
 // XEP-0333 Chat Markers for one-to-one chats.
 //
@@ -63,17 +57,12 @@ MessageChatMarkers::MessageChatMarkers()
 	FMessageProcessor = NULL;
 	FMessageWidgets = NULL;
 	FMessageContextManager = NULL;
+	FMessageStore = NULL;
 	FOptionsManager = NULL;
-	FMarkerRecordsLoaded = false;
-
-	FSaveTimer.setSingleShot(true);
-	connect(&FSaveTimer,&QTimer::timeout,this,[this]() { saveMarkerRecords(); });
 }
 
 MessageChatMarkers::~MessageChatMarkers()
 {
-	if (FSaveTimer.isActive() && FMarkerRecordsLoaded)
-		saveMarkerRecords();
 	if (FMessageWidgets)
 		FMessageWidgets->removeStyleHandler(MSHO_MESSAGECHATMARKERS,this);
 	if (FOptionsManager)
@@ -92,6 +81,7 @@ void MessageChatMarkers::pluginInfo(IPluginInfo *APluginInfo)
 	APluginInfo->dependences.append(QUuid(SERVICEDISCOVERY_UUID));
 	APluginInfo->dependences.append(QUuid(MESSAGEWIDGETS_UUID));
 	APluginInfo->dependences.append(QUuid(OPTIONSMANAGER_UUID));
+	APluginInfo->dependences.append(QUuid(IMESSAGESTORE_UUID));
 }
 
 bool MessageChatMarkers::initConnections(IPluginManager *APluginManager, int &AInitOrder)
@@ -100,7 +90,11 @@ bool MessageChatMarkers::initConnections(IPluginManager *APluginManager, int &AI
 
 	FPluginManager = APluginManager;
 
-	IPlugin *plugin = APluginManager->pluginInterface("IStanzaProcessor").value(0,NULL);
+	IPlugin *plugin = APluginManager->pluginInterface("IMessageStore").value(0,NULL);
+	if (plugin)
+		FMessageStore = qobject_cast<IMessageStore *>(plugin->instance());
+
+	plugin = APluginManager->pluginInterface("IStanzaProcessor").value(0,NULL);
 	if (plugin)
 	{
 		FStanzaProcessor = qobject_cast<IStanzaProcessor *>(plugin->instance());
@@ -196,7 +190,7 @@ bool MessageChatMarkers::messageReadWrite(int AOrder, const Jid &AStreamJid, Mes
 			AMessage.stanza().addElement("markable",NS_MESSAGE_MARKERS);
 			LOG_STRM_DEBUG(AStreamJid,QString("Chat marker requested, to=%1, id=%2").arg(AMessage.to(),AMessage.id()));
 			emit messageMarkableRequested(AStreamJid,AMessage);
-			setMarkerRecord(AStreamJid,AMessage.toJid(),AMessage.id(),AMessage.dateTime(),MarkerRequested);
+			AMessage.setData(MDR_MESSAGE_DISPLAYED_STATE,IMessageStore::DisplayMarkable);
 		}
 	}
 	else
@@ -214,6 +208,7 @@ bool MessageChatMarkers::messageReadWrite(int AOrder, const Jid &AStreamJid, Mes
 		else if (isIncomingMarkable(AStreamJid,AMessage))
 		{
 			LOG_STRM_DEBUG(AStreamJid,QString("Chat marker pending, from=%1, id=%2").arg(AMessage.from(),AMessage.id()));
+			AMessage.setData(MDR_MESSAGE_DISPLAYED_STATE,IMessageStore::DisplayMarkable);
 			storePendingMarker(AStreamJid,AMessage);
 		}
 	}
@@ -266,11 +261,10 @@ QString MessageChatMarkers::messageStyleContentSlot(int AOrder, QWidget *AWidget
 		return QString();
 
 	// Only messages which requested a marker get the invisible token; the
-	// delivered glyph is applied by a deferred pass once the content is in
-	// the style document.
-	loadMarkerRecords();
-	QHash<QString, MarkerRecord>::const_iterator record = FMarkerRecords.constFind(AOptions.messageId);
-	if (record == FMarkerRecords.constEnd())
+	// displayed glyph is applied by a deferred pass once the content is in
+	// the style document. The state comes from the store row (or the live
+	// editor's data role), never from a side JSON file.
+	if (AOptions.displayedState < IMessageStore::DisplayMarkable)
 		return QString();
 
 	// Register the boundary before insertion so a late displayed marker can
@@ -294,7 +288,7 @@ QString MessageChatMarkers::messageStyleContentSlot(int AOrder, QWidget *AWidget
 		}
 	}
 
-	if (record->state == MarkerDisplayed)
+	if (AOptions.displayedState == IMessageStore::Displayed)
 	{
 		QPointer<QWidget> widget = AWidget;
 		QString messageId = AOptions.messageId;
@@ -303,6 +297,7 @@ QString MessageChatMarkers::messageStyleContentSlot(int AOrder, QWidget *AWidget
 			if (browser != NULL)
 				patchDisplayedMarker(browser,messageId);
 		});
+		FPatchedDisplayed.insert(AOptions.messageId);
 	}
 	return messageMarkerToken(AOptions.messageId);
 }
@@ -414,18 +409,12 @@ void MessageChatMarkers::showDisplayedMarker(const Jid &AStreamJid, const QStrin
 	if (!isEnabled() || AMessageId.isEmpty())
 		return;
 
-	// The displayed state is saved even when the window is not open or the
-	// referenced message is not in the current style document, so it can be
-	// restored once the history is shown again.
-	loadMarkerRecords();
-	const QString key = chatKey(AStreamJid,AContactJid);
-	QSet<QString> shownIds;
-	for (QHash<QString, MarkerRecord>::const_iterator it=FMarkerRecords.constBegin(); it!=FMarkerRecords.constEnd(); ++it)
-	{
-		if (it.value().chatKey==key && it.value().state==MarkerDisplayed)
-			shownIds.insert(it.key());
-	}
-	confirmDisplayedMarkers(AStreamJid,AContactJid,AMessageId);
+	// The store row is authoritative: a displayed marker is cumulative and
+	// updates every earlier row of this conversation, even with no window
+	// open. The next history render restores the glyphs from those rows.
+	if (FMessageStore != NULL)
+		FMessageStore->setMessageDisplayed(AStreamJid,AContactJid,AMessageId,
+			IMessageStore::Displayed,QDateTime::currentDateTime());
 
 	IMessageChatWindow *window = FMessageWidgets!=NULL ? FMessageWidgets->findChatWindow(AStreamJid,AContactJid,false) : NULL;
 	if (window == NULL || window->viewWidget()==NULL)
@@ -449,15 +438,25 @@ void MessageChatMarkers::showDisplayedMarker(const Jid &AStreamJid, const QStrin
 		return;
 	}
 
-	// Displayed markers are cumulative: everything up to the referenced
-	// message is considered displayed. Only the messages which became
-	// displayed now get a glyph: an id which was already acknowledged before
-	// (e.g. an older version of a corrected message whose token was kept in
-	// the document) must not be painted again.
-	for (QHash<QString, MarkerRecord>::const_iterator it=FMarkerRecords.constBegin(); it!=FMarkerRecords.constEnd(); ++it)
+	// Only the rows which are now displayed and have a visible token get a
+	// glyph; an id painted earlier (an older version of a correction whose
+	// token was kept in the document) must not be painted a second time.
+	QSet<QString> displayedIds;
+	if (FMessageStore != NULL)
 	{
-		if (it.value().chatKey==key && it.value().state==MarkerDisplayed && !shownIds.contains(it.key()))
-			patchDisplayedMarker(browser,it.key());
+		const QList<IMessageStoreRecord> rows =
+			FMessageStore->loadMessages(AStreamJid,AContactJid,QDateTime(),1000);
+		for (const IMessageStoreRecord &row : rows)
+			if (row.displayedState == IMessageStore::Displayed)
+				displayedIds.insert(row.stanzaId);
+	}
+	for (const QString &id : FMarkContexts.keys())
+	{
+		if (displayedIds.contains(id) && !FPatchedDisplayed.contains(id))
+		{
+			patchDisplayedMarker(browser,id);
+			FPatchedDisplayed.insert(id);
+		}
 	}
 }
 
@@ -564,159 +563,3 @@ void MessageChatMarkers::patchDisplayedMarker(QTextBrowser *ABrowser, const QStr
 	found.insertHtml(QString("<span class=\"%1\">&#10004;</span>").arg(MSMC_MARK_DISPLAYED));
 }
 
-QString MessageChatMarkers::markerStateFilePath() const
-{
-	QString dir = Options::filesPath();
-	if (dir.isEmpty() && FPluginManager!=NULL)
-		dir = FPluginManager->homePath();
-	return dir.isEmpty() ? QString() : dir + "/messagechatmarkers.state";
-}
-
-void MessageChatMarkers::loadMarkerRecords()
-{
-	if (FMarkerRecordsLoaded)
-		return;
-	FMarkerRecordsLoaded = true;
-
-	QFile file(markerStateFilePath());
-	if (!file.open(QFile::ReadOnly))
-		return;
-
-	QJsonParseError error;
-	QJsonDocument doc = QJsonDocument::fromJson(file.readAll(),&error);
-	if (error.error!=QJsonParseError::NoError || !doc.isObject())
-	{
-		LOG_WARNING(QString("Failed to parse chat markers state: %1").arg(error.errorString()));
-		return;
-	}
-
-	foreach(const QJsonValue &value, doc.object().value("messages").toArray())
-	{
-		QJsonObject object = value.toObject();
-		QString messageId = object.value("id").toString();
-		if (messageId.isEmpty())
-			continue;
-		MarkerRecord record;
-		record.chatKey = object.value("chat").toString();
-		record.time = (qint64)object.value("time").toDouble();
-		record.state = object.value("state").toInt();
-		FMarkerRecords.insert(messageId,record);
-	}
-}
-
-void MessageChatMarkers::scheduleMarkerRecordsSave()
-{
-	// Debounce the write: several markers may arrive in a burst and the whole
-	// state is serialized on every change.
-	if (!FSaveTimer.isActive())
-		FSaveTimer.start(2000);
-}
-
-void MessageChatMarkers::saveMarkerRecords() const
-{
-	QString filePath = markerStateFilePath();
-	if (filePath.isEmpty())
-		return;
-
-	QJsonArray messages;
-	for (QHash<QString, MarkerRecord>::const_iterator it=FMarkerRecords.constBegin(); it!=FMarkerRecords.constEnd(); ++it)
-	{
-		QJsonObject object;
-		object.insert("id",it.key());
-		object.insert("chat",it->chatKey);
-		object.insert("time",(double)it->time);
-		object.insert("state",it->state);
-		messages.append(object);
-	}
-
-	QJsonObject root;
-	root.insert("version",1);
-	root.insert("messages",messages);
-
-	QSaveFile file(filePath);
-	if (file.open(QFile::WriteOnly))
-	{
-		file.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
-		if (!file.commit())
-			LOG_WARNING(QString("Failed to save chat markers state to file=%1: %2").arg(filePath,file.errorString()));
-	}
-	else
-	{
-		LOG_WARNING(QString("Failed to open chat markers state file=%1: %2").arg(filePath,file.errorString()));
-	}
-}
-
-void MessageChatMarkers::pruneMarkerRecords()
-{
-	static const int MaxRecords = 1000;
-	if (FMarkerRecords.count() <= MaxRecords)
-		return;
-
-	QList<QPair<qint64, QString> > sorted;
-	for (QHash<QString, MarkerRecord>::const_iterator it=FMarkerRecords.constBegin(); it!=FMarkerRecords.constEnd(); ++it)
-		sorted.append(qMakePair(it->time,it.key()));
-	std::sort(sorted.begin(),sorted.end());
-
-	int removeCount = FMarkerRecords.count()-MaxRecords;
-	for (int i=0; i<removeCount; i++)
-		FMarkerRecords.remove(sorted.at(i).second);
-}
-
-void MessageChatMarkers::setMarkerRecord(const Jid &AStreamJid, const Jid &AContactJid, const QString &AMessageId, const QDateTime &ATime, int AState)
-{
-	if (AMessageId.isEmpty())
-		return;
-
-	loadMarkerRecords();
-
-	MarkerRecord &record = FMarkerRecords[AMessageId];
-	record.chatKey = chatKey(AStreamJid,AContactJid);
-	if (record.time <= 0)
-		record.time = ATime.isValid() ? ATime.toSecsSinceEpoch() : QDateTime::currentSecsSinceEpoch();
-	record.state = AState;
-
-	pruneMarkerRecords();
-	scheduleMarkerRecordsSave();
-}
-
-void MessageChatMarkers::confirmDisplayedMarkers(const Jid &AStreamJid, const Jid &AContactJid, const QString &AMessageId)
-{
-	if (AMessageId.isEmpty())
-		return;
-
-	loadMarkerRecords();
-
-	QString key = chatKey(AStreamJid,AContactJid);
-	QHash<QString, MarkerRecord>::const_iterator target = FMarkerRecords.constFind(AMessageId);
-	qint64 targetTime = target!=FMarkerRecords.constEnd() ? target->time : 0;
-	bool changed = false;
-
-	if (targetTime > 0)
-	{
-		// Displayed markers are cumulative: everything sent to this chat not
-		// later than the referenced message is considered displayed.
-		for (QHash<QString, MarkerRecord>::iterator it=FMarkerRecords.begin(); it!=FMarkerRecords.end(); ++it)
-		{
-			if (it->chatKey==key && it->time<=targetTime && it->state!=MarkerDisplayed)
-			{
-				it->state = MarkerDisplayed;
-				changed = true;
-			}
-		}
-	}
-	else
-	{
-		MarkerRecord record;
-		record.chatKey = key;
-		record.time = QDateTime::currentSecsSinceEpoch();
-		record.state = MarkerDisplayed;
-		FMarkerRecords.insert(AMessageId,record);
-		changed = true;
-	}
-
-	if (changed)
-	{
-		pruneMarkerRecords();
-		scheduleMarkerRecordsSave();
-	}
-}

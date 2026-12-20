@@ -99,6 +99,7 @@ protected:
 	Message recordToMessage(const IMessageStoreRecord &ARecord) const;
 protected slots:
 	void onStoreReadyChanged(bool AReady);
+	void migrateMarkStates();
 	void onBatchWritten(int AStored, int ATotal, const QString &AError);
 	void onOptionChanged(const OptionsNode &ANode);
 private:
@@ -106,6 +107,9 @@ private:
 	void enqueueWrite(const IMessageStoreRecord &ARecord);
 	void flushWrites();
 	void waitWrites();
+	// The receipts/chat markers plugins kept their state in JSON files before
+	// v6; import it once into the message rows (forward-only, idempotent).
+	bool FMarksMigrated;
 private:
 	IPluginManager *FPluginManager;
 	IMessageArchiver *FArchiver;

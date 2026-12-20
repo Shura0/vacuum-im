@@ -116,6 +116,7 @@ build_and_run store_pending "$SS $S $W $H/store_pending_test.cpp" "$SSH $SH $WH"
 build_and_run oldest_row "$S $H/oldest_row_test.cpp" "$SH" "$SQLINC" "Core Sql Xml"
 build_and_run mark_dedup "$S $H/mark_dedup_test.cpp" "$SH" "$SQLINC" "Core Sql Xml"
 build_and_run mark_columns "$S $H/mark_columns_test.cpp" "$SH" "$SQLINC" "Core Sql Xml"
+build_and_run mark_migration "$SS $S $W $H/mark_migration_test.cpp" "$SSH $SH $WH" "$SQLINC" "Core Gui Widgets Xml Sql Network DBus"
 build_and_run retention "$S $H/retention_test.cpp" "$SH" "$SQLINC" "Core Sql Xml"
 build_and_run store_paging "$SS $S $W $H/store_paging_test.cpp" "$SSH $SH $WH" \
 	"$SQLINC" "Core Gui Widgets Xml Sql Network DBus"

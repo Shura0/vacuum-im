@@ -6,12 +6,13 @@
 #include <QSet>
 #include <QHash>
 #include <QDateTime>
-#include <QTimer>
 #include <QList>
 #include <QStringList>
 #include <interfaces/ipluginmanager.h>
 #include <interfaces/imessageprocessor.h>
 #include <interfaces/imessagestylemanager.h>
+#include <interfaces/imessagestore.h>
+#include <definitions/messagedataroles.h>
 #include <interfaces/istanzaprocessor.h>
 #include <interfaces/iservicediscovery.h>
 #include <interfaces/imessagewidgets.h>
@@ -69,16 +70,6 @@ protected:
 		Jid contactJid;
 		QString messageId;
 	};
-	enum MarkerState {
-		MarkerRequested,
-		MarkerDisplayed
-	};
-	struct MarkerRecord
-	{
-		QString chatKey;
-		qint64 time;
-		int state;
-	};
 protected:
 	bool isEnabled() const;
 	bool isOutgoingMarkable(const Jid &AStreamJid, const Message &AMessage) const;
@@ -94,16 +85,6 @@ protected:
 	void patchDisplayedMarker(QTextBrowser *ABrowser, const QString &AMessageId) const;
 	bool findMarkerToken(QTextBrowser *ABrowser, const QString &AMessageId,
 		const QString &AToken, QTextCursor &AFound) const;
-	// Persistent state of the displayed marks. It is stored separately from
-	// the history archive because a chat marker arrives after the message was
-	// saved and it must survive an application restart.
-	QString markerStateFilePath() const;
-	void loadMarkerRecords();
-	void scheduleMarkerRecordsSave();
-	void saveMarkerRecords() const;
-	void pruneMarkerRecords();
-	void setMarkerRecord(const Jid &AStreamJid, const Jid &AContactJid, const QString &AMessageId, const QDateTime &ATime, int AState);
-	void confirmDisplayedMarkers(const Jid &AStreamJid, const Jid &AContactJid, const QString &AMessageId);
 	static QString chatKey(const Jid &AStreamJid, const Jid &AContactJid);
 protected slots:
 	void onChatWindowCreated(IMessageChatWindow *AWindow);
@@ -117,16 +98,16 @@ private:
 	IMessageProcessor *FMessageProcessor;
 	IMessageWidgets *FMessageWidgets;
 	IMessageDocumentContextManager *FMessageContextManager;
+	IMessageStore *FMessageStore;
 	IOptionsManager *FOptionsManager;
 private:
 	mutable QSet<QString> FRequestedDisco;
 	// Document context of each rendered message with a marker token, so a
 	// late displayed marker only patches this message, not a colliding one.
 	QHash<QString, MessageDocumentContext> FMarkContexts;
+	// Messages whose displayed glyph was already inserted in this session.
+	QSet<QString> FPatchedDisplayed;
 	QHash<QString, PendingMarker> FPendingMarkers;
-	bool FMarkerRecordsLoaded;
-	QHash<QString, MarkerRecord> FMarkerRecords;
-	QTimer FSaveTimer;
 };
 
 #endif // MESSAGECHATMARKERS_H

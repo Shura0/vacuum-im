@@ -16,12 +16,6 @@
 #include <QColor>
 #include <QFont>
 #include <QTimer>
-#include <QFile>
-#include <QSaveFile>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <algorithm>
 
 // XEP-0184 Message Delivery Receipts.
 //
@@ -79,16 +73,11 @@ MessageReceipts::MessageReceipts()
 	FMessageProcessor = NULL;
 	FMessageWidgets = NULL;
 	FMessageContextManager = NULL;
-	FMarkerRecordsLoaded = false;
-
-	FSaveTimer.setSingleShot(true);
-	connect(&FSaveTimer,&QTimer::timeout,this,[this]() { saveMarkerRecords(); });
+	FMessageStore = NULL;
 }
 
 MessageReceipts::~MessageReceipts()
 {
-	if (FSaveTimer.isActive() && FMarkerRecordsLoaded)
-		saveMarkerRecords();
 	if (FMessageWidgets)
 		FMessageWidgets->removeStyleHandler(MSHO_MESSAGERECEIPTS,this);
 }
@@ -105,6 +94,7 @@ void MessageReceipts::pluginInfo(IPluginInfo *APluginInfo)
 	APluginInfo->dependences.append(QUuid(MESSAGEPROCESSOR_UUID));
 	APluginInfo->dependences.append(QUuid(SERVICEDISCOVERY_UUID));
 	APluginInfo->dependences.append(QUuid(MESSAGEWIDGETS_UUID));
+	APluginInfo->dependences.append(QUuid(IMESSAGESTORE_UUID));
 }
 
 bool MessageReceipts::initConnections(IPluginManager *APluginManager, int &AInitOrder)
@@ -112,7 +102,11 @@ bool MessageReceipts::initConnections(IPluginManager *APluginManager, int &AInit
 	Q_UNUSED(AInitOrder);
 	FPluginManager = APluginManager;
 
-	IPlugin *plugin = APluginManager->pluginInterface("IStanzaProcessor").value(0,NULL);
+	IPlugin *plugin = APluginManager->pluginInterface("IMessageStore").value(0,NULL);
+	if (plugin)
+		FMessageStore = qobject_cast<IMessageStore *>(plugin->instance());
+
+	plugin = APluginManager->pluginInterface("IStanzaProcessor").value(0,NULL);
 	if (plugin)
 	{
 		FStanzaProcessor = qobject_cast<IStanzaProcessor *>(plugin->instance());
@@ -176,7 +170,9 @@ bool MessageReceipts::messageReadWrite(int AOrder, const Jid &AStreamJid, Messag
 			AMessage.stanza().addElement("request",NS_MESSAGE_RECEIPTS);
 			LOG_STRM_DEBUG(AStreamJid,QString("Message receipt requested, to=%1, id=%2").arg(AMessage.to(),AMessage.id()));
 			emit messageReceiptRequested(AStreamJid,AMessage);
-			setMarkerRecord(AStreamJid,AMessage.toJid(),AMessage.id(),AMessage.dateTime(),MarkerPending);
+			// The live window reads the role; makeRecord also sees the
+			// <request> element when the archiver stores the row.
+			AMessage.setData(MDR_MESSAGE_RECEIPT_STATE,IMessageStore::ReceiptRequested);
 		}
 	}
 	else
@@ -261,9 +257,11 @@ void MessageReceipts::showMessageReceipt(const Jid &AStreamJid, const QString &A
 	if (AMessageId.isEmpty())
 		return;
 
-	// The delivery state is remembered even when there is no open chat window
-	// so the mark can be restored once the history is shown again.
-	setMarkerRecord(AStreamJid,AContactJid,AMessageId,QDateTime::currentDateTime(),MarkerDelivered);
+	// The row is authoritative: the state is remembered even when no window is
+	// open, and a later history render restores the green mark from the store.
+	if (FMessageStore != NULL)
+		FMessageStore->setMessageReceipt(AStreamJid,AContactJid,AMessageId,
+			IMessageStore::ReceiptDelivered,QDateTime::currentDateTime());
 
 	IMessageChatWindow *window = FMessageWidgets!=NULL ? FMessageWidgets->findChatWindow(AStreamJid,AContactJid,false) : NULL;
 	if (window == NULL || window->viewWidget()==NULL)
@@ -328,8 +326,7 @@ QString MessageReceipts::messageStyleContentSlot(int AOrder, QWidget *AWidget, c
 	if (qobject_cast<QTextBrowser *>(AWidget) == NULL)
 		return QString();
 
-	int state;
-	if (!markerRecordState(AOptions.messageId,state))
+	if (AOptions.receiptState <= 0)
 		return QString();
 
 	// Register the message boundary before the style engine inserts the
@@ -358,7 +355,7 @@ QString MessageReceipts::messageStyleContentSlot(int AOrder, QWidget *AWidget, c
 	// it to the right border can only be applied after the html is inserted.
 	QPointer<QWidget> widget = AWidget;
 	QString messageId = AOptions.messageId;
-	bool delivered = state==MarkerDelivered;
+	bool delivered = AOptions.receiptState==IMessageStore::ReceiptDelivered;
 	QTimer::singleShot(0,this,[this,widget,messageId,delivered]() {
 		QTextBrowser *browser = qobject_cast<QTextBrowser *>(widget.data());
 		if (browser != NULL)
@@ -467,137 +464,3 @@ bool MessageReceipts::isSupportedByContact(const Jid &AStreamJid, const Jid &ACo
 	return true;
 }
 
-QString MessageReceipts::markerChatKey(const Jid &AStreamJid, const Jid &AContactJid)
-{
-	return AStreamJid.pBare()+"\n"+AContactJid.pBare();
-}
-
-QString MessageReceipts::markerStateFilePath() const
-{
-	QString dir = Options::filesPath();
-	if (dir.isEmpty() && FPluginManager!=NULL)
-		dir = FPluginManager->homePath();
-	return dir.isEmpty() ? QString() : dir + "/messagereceipts.state";
-}
-
-void MessageReceipts::loadMarkerRecords()
-{
-	if (FMarkerRecordsLoaded)
-		return;
-	FMarkerRecordsLoaded = true;
-
-	QFile file(markerStateFilePath());
-	if (!file.open(QFile::ReadOnly))
-		return;
-
-	QJsonParseError error;
-	QJsonDocument doc = QJsonDocument::fromJson(file.readAll(),&error);
-	if (error.error!=QJsonParseError::NoError || !doc.isObject())
-	{
-		LOG_WARNING(QString("Failed to parse message receipts state: %1").arg(error.errorString()));
-		return;
-	}
-
-	foreach(const QJsonValue &value, doc.object().value("messages").toArray())
-	{
-		QJsonObject object = value.toObject();
-		QString messageId = object.value("id").toString();
-		if (messageId.isEmpty())
-			continue;
-		MarkerRecord record;
-		record.chatKey = object.value("chat").toString();
-		record.time = (qint64)object.value("time").toDouble();
-		record.state = object.value("state").toInt();
-		FMarkerRecords.insert(messageId,record);
-	}
-}
-
-void MessageReceipts::scheduleMarkerRecordsSave()
-{
-	// Debounce the write: several markers may arrive in a burst and the whole
-	// state is serialized on every change.
-	if (!FSaveTimer.isActive())
-		FSaveTimer.start(2000);
-}
-
-void MessageReceipts::saveMarkerRecords() const
-{
-	QString filePath = markerStateFilePath();
-	if (filePath.isEmpty())
-		return;
-
-	QJsonArray messages;
-	for (QHash<QString, MarkerRecord>::const_iterator it=FMarkerRecords.constBegin(); it!=FMarkerRecords.constEnd(); ++it)
-	{
-		QJsonObject object;
-		object.insert("id",it.key());
-		object.insert("chat",it->chatKey);
-		object.insert("time",(double)it->time);
-		object.insert("state",it->state);
-		messages.append(object);
-	}
-
-	QJsonObject root;
-	root.insert("version",1);
-	root.insert("messages",messages);
-
-	QSaveFile file(filePath);
-	if (file.open(QFile::WriteOnly))
-	{
-		file.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
-		if (!file.commit())
-			LOG_WARNING(QString("Failed to save message receipts state to file=%1: %2").arg(filePath,file.errorString()));
-	}
-	else
-	{
-		LOG_WARNING(QString("Failed to open message receipts state file=%1: %2").arg(filePath,file.errorString()));
-	}
-}
-
-void MessageReceipts::pruneMarkerRecords()
-{
-	static const int MaxRecords = 1000;
-	if (FMarkerRecords.count() <= MaxRecords)
-		return;
-
-	QList<QPair<qint64, QString> > sorted;
-	for (QHash<QString, MarkerRecord>::const_iterator it=FMarkerRecords.constBegin(); it!=FMarkerRecords.constEnd(); ++it)
-		sorted.append(qMakePair(it->time,it.key()));
-	std::sort(sorted.begin(),sorted.end());
-
-	int removeCount = FMarkerRecords.count()-MaxRecords;
-	for (int i=0; i<removeCount; i++)
-		FMarkerRecords.remove(sorted.at(i).second);
-}
-
-void MessageReceipts::setMarkerRecord(const Jid &AStreamJid, const Jid &AContactJid, const QString &AMessageId, const QDateTime &ATime, int AState)
-{
-	if (AMessageId.isEmpty())
-		return;
-
-	loadMarkerRecords();
-
-	MarkerRecord &record = FMarkerRecords[AMessageId];
-	record.chatKey = markerChatKey(AStreamJid,AContactJid);
-	if (record.time <= 0)
-		record.time = ATime.isValid() ? ATime.toSecsSinceEpoch() : QDateTime::currentSecsSinceEpoch();
-	record.state = AState;
-
-	pruneMarkerRecords();
-	scheduleMarkerRecordsSave();
-}
-
-bool MessageReceipts::markerRecordState(const QString &AMessageId, int &AState)
-{
-	if (AMessageId.isEmpty())
-		return false;
-
-	loadMarkerRecords();
-
-	QHash<QString, MarkerRecord>::const_iterator it = FMarkerRecords.constFind(AMessageId);
-	if (it == FMarkerRecords.constEnd())
-		return false;
-
-	AState = it->state;
-	return true;
-}
