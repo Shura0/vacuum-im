@@ -81,7 +81,6 @@ void MessageChatMarkers::pluginInfo(IPluginInfo *APluginInfo)
 	APluginInfo->dependences.append(QUuid(SERVICEDISCOVERY_UUID));
 	APluginInfo->dependences.append(QUuid(MESSAGEWIDGETS_UUID));
 	APluginInfo->dependences.append(QUuid(OPTIONSMANAGER_UUID));
-	APluginInfo->dependences.append(QUuid(IMESSAGESTORE_UUID));
 }
 
 bool MessageChatMarkers::initConnections(IPluginManager *APluginManager, int &AInitOrder)
