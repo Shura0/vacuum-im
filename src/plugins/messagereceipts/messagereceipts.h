@@ -14,6 +14,7 @@
 #include <interfaces/iservicediscovery.h>
 #include <interfaces/ixmppstreammanager.h>
 #include <interfaces/imessagewidgets.h>
+#include <interfaces/imessagedocumentcontext.h>
 #include <utils/message.h>
 #include <utils/stanza.h>
 
@@ -69,6 +70,8 @@ protected:
 	void showMessageReceipt(const Jid &AStreamJid, const QString &AMessageId, const Jid &AContactJid);
 	bool isSupportedByContact(const Jid &AStreamJid, const Jid &AContactJid) const;
 	void applyReceiptMark(QTextBrowser *ABrowser, const QString &AMessageId, bool ADelivered) const;
+	bool findReceiptToken(QTextBrowser *ABrowser, const QString &AMessageId,
+		const QString &AToken, QTextCursor &AFound) const;
 	// Persistent state of the delivery marks. It is stored separately from the
 	// history archive because a receipt arrives after the message was saved.
 	QString markerStateFilePath() const;
@@ -85,9 +88,14 @@ private:
 	IServiceDiscovery *FDiscovery;
 	IMessageProcessor *FMessageProcessor;
 	IMessageWidgets *FMessageWidgets;
+	IMessageDocumentContextManager *FMessageContextManager;
 private:
 	bool FMarkerRecordsLoaded;
 	QHash<QString, MarkerRecord> FMarkerRecords;
+	// The document context of each rendered message whose mark carries a
+	// locator. The cursor follows the message through edits and lets a later
+	// receipt patch search inside this message instead of the whole document.
+	QHash<QString, MessageDocumentContext> FMarkContexts;
 	QTimer FSaveTimer;
 	mutable QSet<QString> FRequestedDisco;
 };

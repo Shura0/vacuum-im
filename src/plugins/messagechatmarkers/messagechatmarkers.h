@@ -15,6 +15,7 @@
 #include <interfaces/istanzaprocessor.h>
 #include <interfaces/iservicediscovery.h>
 #include <interfaces/imessagewidgets.h>
+#include <interfaces/imessagedocumentcontext.h>
 #include <interfaces/ioptionsmanager.h>
 #include <utils/message.h>
 #include <utils/stanza.h>
@@ -91,6 +92,8 @@ protected:
 	bool isChatWindowDisplayed(IMessageChatWindow *AWindow) const;
 	IMessageChatWindow *findChatWindow(QWidget *AStyleWidget) const;
 	void patchDisplayedMarker(QTextBrowser *ABrowser, const QString &AMessageId) const;
+	bool findMarkerToken(QTextBrowser *ABrowser, const QString &AMessageId,
+		const QString &AToken, QTextCursor &AFound) const;
 	// Persistent state of the displayed marks. It is stored separately from
 	// the history archive because a chat marker arrives after the message was
 	// saved and it must survive an application restart.
@@ -113,9 +116,13 @@ private:
 	IServiceDiscovery *FDiscovery;
 	IMessageProcessor *FMessageProcessor;
 	IMessageWidgets *FMessageWidgets;
+	IMessageDocumentContextManager *FMessageContextManager;
 	IOptionsManager *FOptionsManager;
 private:
 	mutable QSet<QString> FRequestedDisco;
+	// Document context of each rendered message with a marker token, so a
+	// late displayed marker only patches this message, not a colliding one.
+	QHash<QString, MessageDocumentContext> FMarkContexts;
 	QHash<QString, PendingMarker> FPendingMarkers;
 	bool FMarkerRecordsLoaded;
 	QHash<QString, MarkerRecord> FMarkerRecords;

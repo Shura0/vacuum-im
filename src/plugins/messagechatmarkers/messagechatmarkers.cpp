@@ -9,6 +9,7 @@
 #include <definitions/optionwidgetorders.h>
 #include <utils/logger.h>
 #include <utils/options.h>
+#include <utils/messageviewrange.h>
 #include <QTextBrowser>
 #include <QTextBlock>
 #include <QTextCursor>
@@ -61,6 +62,7 @@ MessageChatMarkers::MessageChatMarkers()
 	FDiscovery = NULL;
 	FMessageProcessor = NULL;
 	FMessageWidgets = NULL;
+	FMessageContextManager = NULL;
 	FOptionsManager = NULL;
 	FMarkerRecordsLoaded = false;
 
@@ -120,6 +122,7 @@ bool MessageChatMarkers::initConnections(IPluginManager *APluginManager, int &AI
 	if (plugin)
 	{
 		FMessageWidgets = qobject_cast<IMessageWidgets *>(plugin->instance());
+		FMessageContextManager = qobject_cast<IMessageDocumentContextManager *>(plugin->instance());
 	}
 
 	plugin = APluginManager->pluginInterface("IOptionsManager").value(0,NULL);
@@ -269,6 +272,27 @@ QString MessageChatMarkers::messageStyleContentSlot(int AOrder, QWidget *AWidget
 	QHash<QString, MarkerRecord>::const_iterator record = FMarkerRecords.constFind(AOptions.messageId);
 	if (record == FMarkerRecords.constEnd())
 		return QString();
+
+	// Register the boundary before insertion so a late displayed marker can
+	// find this message's token inside its own range of the document.
+	if (FMessageContextManager)
+	{
+		QTextBrowser *browser = qobject_cast<QTextBrowser *>(AWidget);
+		MessageDocumentContext context;
+		if (FMessageContextManager->beginMessageContext(browser->document(),context))
+		{
+			for (QHash<QString, MessageDocumentContext>::iterator it=FMarkContexts.begin(); it!=FMarkContexts.end(); )
+			{
+				if (!FMessageContextManager->isMessageContextValid(it.value()) || it.key()==AOptions.messageId)
+					it = FMarkContexts.erase(it);
+				else
+					++it;
+			}
+			while (FMarkContexts.count() >= 2000)
+				FMarkContexts.remove(FMarkContexts.constBegin().key());
+			FMarkContexts.insert(AOptions.messageId,context);
+		}
+	}
 
 	if (record->state == MarkerDisplayed)
 	{
@@ -515,13 +539,24 @@ QString MessageChatMarkers::chatKey(const Jid &AStreamJid, const Jid &AContactJi
 	return AStreamJid.pBare()+"\n"+AContactJid.pBare();
 }
 
+bool MessageChatMarkers::findMarkerToken(QTextBrowser *ABrowser, const QString &AMessageId,
+	const QString &AToken, QTextCursor &AFound) const
+{
+	if (ABrowser==NULL)
+		return false;
+	return findMessageToken(ABrowser->document(),FMessageContextManager,
+		FMarkContexts.value(AMessageId),AToken,AFound);
+}
+
 void MessageChatMarkers::patchDisplayedMarker(QTextBrowser *ABrowser, const QString &AMessageId) const
 {
 	if (ABrowser==NULL || AMessageId.isEmpty())
 		return;
 
-	QTextCursor found = ABrowser->document()->find(messageMarkerToken(AMessageId));
-	if (found.isNull())
+	// The token is only six zero-width characters: in a long chat it can
+	// collide with an older message, so restrict the search to this one.
+	QTextCursor found;
+	if (!findMarkerToken(ABrowser,AMessageId,messageMarkerToken(AMessageId),found))
 		return;
 
 	// Placed right after the delivery check of the receipts plugin so both

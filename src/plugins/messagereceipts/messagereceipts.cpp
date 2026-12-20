@@ -5,9 +5,11 @@
 #include <definitions/messagestylehandlerorders.h>
 #include <definitions/messagemarks.h>
 #include <utils/logger.h>
+#include <utils/messageviewrange.h>
 #include <utils/options.h>
 #include <QTextBrowser>
 #include <QTextBlock>
+#include <QTextCursor>
 #include <QTextCharFormat>
 #include <QTextOption>
 #include <QFontMetricsF>
@@ -76,6 +78,7 @@ MessageReceipts::MessageReceipts()
 	FDiscovery = NULL;
 	FMessageProcessor = NULL;
 	FMessageWidgets = NULL;
+	FMessageContextManager = NULL;
 	FMarkerRecordsLoaded = false;
 
 	FSaveTimer.setSingleShot(true);
@@ -131,6 +134,7 @@ bool MessageReceipts::initConnections(IPluginManager *APluginManager, int &AInit
 	if (plugin)
 	{
 		FMessageWidgets = qobject_cast<IMessageWidgets *>(plugin->instance());
+		FMessageContextManager = qobject_cast<IMessageDocumentContextManager *>(plugin->instance());
 	}
 
 	return FStanzaProcessor!=NULL && FMessageProcessor!=NULL && FMessageWidgets!=NULL;
@@ -284,13 +288,24 @@ void MessageReceipts::showMessageReceipt(const Jid &AStreamJid, const QString &A
 	}
 
 	// Document-based style: patch the marker of the acknowledged message.
-	QTextCursor found = browser->document()->find(receiptToken(AMessageId));
-	if (found.isNull())
+	// Search only inside that message's range: the locator is short enough to
+	// collide with an older message in a long chat.
+	QTextCursor found;
+	if (!findReceiptToken(browser,AMessageId,receiptToken(AMessageId),found))
 	{
 		LOG_STRM_DEBUG(AStreamJid,QString("Message receipt marker not found in style document, id=%1").arg(AMessageId));
 		return;
 	}
 	found.insertHtml(receiptMarkHtml(AMessageId,true));
+}
+
+bool MessageReceipts::findReceiptToken(QTextBrowser *ABrowser, const QString &AMessageId,
+	const QString &AToken, QTextCursor &AFound) const
+{
+	if (ABrowser==NULL)
+		return false;
+	return findMessageToken(ABrowser->document(),FMessageContextManager,
+		FMarkContexts.value(AMessageId),AToken,AFound);
 }
 
 bool MessageReceipts::messageStyleContentInsert(int AOrder, QWidget *AWidget, const QString &AHtml, QString &AModifiedHtml, const IMessageStyleContentOptions &AOptions)
@@ -317,6 +332,28 @@ QString MessageReceipts::messageStyleContentSlot(int AOrder, QWidget *AWidget, c
 	if (!markerRecordState(AOptions.messageId,state))
 		return QString();
 
+	// Register the message boundary before the style engine inserts the
+	// content. The deferred pass and a later receipt then find the locator
+	// inside this message instead of anywhere in the document.
+	if (FMessageContextManager)
+	{
+		QTextBrowser *browser = qobject_cast<QTextBrowser *>(AWidget);
+		MessageDocumentContext context;
+		if (FMessageContextManager->beginMessageContext(browser->document(),context))
+		{
+			for (QHash<QString, MessageDocumentContext>::iterator it=FMarkContexts.begin(); it!=FMarkContexts.end(); )
+			{
+				if (!FMessageContextManager->isMessageContextValid(it.value()) || it.key()==AOptions.messageId)
+					it = FMarkContexts.erase(it);
+				else
+					++it;
+			}
+			while (FMarkContexts.count() >= 2000)
+				FMarkContexts.remove(FMarkContexts.constBegin().key());
+			FMarkContexts.insert(AOptions.messageId,context);
+		}
+	}
+
 	// The mark itself is drawn by the template slot; the tab stop which aligns
 	// it to the right border can only be applied after the html is inserted.
 	QPointer<QWidget> widget = AWidget;
@@ -340,8 +377,8 @@ void MessageReceipts::applyReceiptMark(QTextBrowser *ABrowser, const QString &AM
 		return;
 
 	const QString locator = receiptLocator(AMessageId);
-	QTextCursor loc = document->find(locator);
-	if (loc.isNull())
+	QTextCursor loc;
+	if (!findReceiptToken(ABrowser,AMessageId,locator,loc))
 	{
 		LOG_DEBUG(QString("Failed to find receipt mark in style document, id=%1").arg(AMessageId));
 		return;
@@ -351,12 +388,11 @@ void MessageReceipts::applyReceiptMark(QTextBrowser *ABrowser, const QString &AM
 	// pending mark, the delivered one is applied here.
 	if (ADelivered)
 	{
-		QTextCursor token = document->find(receiptToken(AMessageId));
-		if (!token.isNull())
+		QTextCursor token;
+		if (findReceiptToken(ABrowser,AMessageId,receiptToken(AMessageId),token))
 		{
 			token.insertHtml(receiptMarkHtml(AMessageId,true));
-			loc = document->find(locator);
-			if (loc.isNull())
+			if (!findReceiptToken(ABrowser,AMessageId,locator,loc))
 				return;
 		}
 	}

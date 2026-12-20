@@ -317,13 +317,24 @@ int MessageWidgets::nextMessagePosition(const MessageDocumentContext &AContext) 
 	{
 		if (markers.at(i).id == AContext.id)
 		{
-			if (i + 1 >= markers.count())
-				return -1;
-			// The marker sits on the last character of this message, so the next
-			// message starts right after it. Returning the marker position itself
-			// would cut the last character off this message's range.
-			const MessageMarker &next = markers.at(i + 1);
-			return next.atStart ? 0 : next.cursor.position() + 1;
+			// Several plugins can register a context for one message: their
+			// markers share the position just before the inserted content.
+			// Skip those siblings, otherwise the "next message" would start
+			// at this message's own content and plugins such as the Image
+			// Viewer and OMEMO would find no anchors in the message.
+			const int selfPos = markers.at(i).atStart ? -1 : markers.at(i).cursor.position();
+			for (int j = i + 1; j < markers.count(); ++j)
+			{
+				const MessageMarker &next = markers.at(j);
+				const int nextPos = next.atStart ? -1 : next.cursor.position();
+				if (nextPos <= selfPos)
+					continue;
+				// The marker sits on the last character before the message, so
+				// the next message starts right after it. Returning this
+				// marker's own position would cut off the first character.
+				return next.atStart ? 0 : next.cursor.position() + 1;
+			}
+			return -1;
 		}
 	}
 	return -1;

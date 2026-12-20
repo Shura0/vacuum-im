@@ -88,6 +88,9 @@ build_and_run pin_oldest \
 echo "== OMEMO rebuild roles =="
 build_and_run omemo_roles "$H/omemo_roles_test.cpp" "" "$ROOT/src/plugins/omemo" "Core Gui Widgets Xml"
 
+echo "== per-message mark lookup =="
+build_and_run marks_scope "$H/marks_scope_test.cpp" "" "" "Core Gui Xml"
+
 echo "== edited pencil =="
 build_and_run edited_mark \
 	"$ROOT/src/plugins/messagecorrect/messagecorrect.cpp $SS $S $W $H/edited_mark_test.cpp" \
@@ -110,6 +113,7 @@ build_and_run fts "$S $H/fts_test.cpp" "$SH" "$SQLINC" "Core Sql Xml"
 build_and_run store_pending "$SS $S $W $H/store_pending_test.cpp" "$SSH $SH $WH" \
 	"$SQLINC" "Core Gui Widgets Xml Sql Network DBus"
 build_and_run oldest_row "$S $H/oldest_row_test.cpp" "$SH" "$SQLINC" "Core Sql Xml"
+build_and_run mark_dedup "$S $H/mark_dedup_test.cpp" "$SH" "$SQLINC" "Core Sql Xml"
 build_and_run retention "$S $H/retention_test.cpp" "$SH" "$SQLINC" "Core Sql Xml"
 build_and_run store_paging "$SS $S $W $H/store_paging_test.cpp" "$SSH $SH $WH" \
 	"$SQLINC" "Core Gui Widgets Xml Sql Network DBus"
