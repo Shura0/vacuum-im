@@ -10,6 +10,7 @@
 #include <utils/logger.h>
 #include <utils/options.h>
 #include <utils/messageviewrange.h>
+#include <utils/messagemarkgate.h>
 #include <QTextBrowser>
 #include <QTextBlock>
 #include <QTextCursor>
@@ -317,13 +318,11 @@ bool MessageChatMarkers::isEnabled() const
 bool MessageChatMarkers::isOutgoingMarkable(const Jid &AStreamJid, const Message &AMessage) const
 {
 	// Only one-to-one chat messages with visible content request a marker.
-	if (!isEnabled() || AMessage.type()!=Message::Chat || AMessage.body().isEmpty())
+	if (!isEnabled() || !isOneToOneMarkEligible(AStreamJid,AMessage,false))
 		return false;
 
-	// Carbon copies and chat markers themselves never request anything again.
-	if (!AMessage.stanza().firstElement("sent",NS_MESSAGE_CARBONS).isNull()
-		|| !AMessage.stanza().firstElement("received",NS_MESSAGE_CARBONS).isNull()
-		|| !AMessage.stanza().firstElement("received",NS_MESSAGE_RECEIPTS).isNull())
+	// Chat markers themselves never request anything again.
+	if (!AMessage.stanza().firstElement("received",NS_MESSAGE_RECEIPTS).isNull())
 		return false;
 
 	if (!AMessage.stanza().firstElement("markable",NS_MESSAGE_MARKERS).isNull()
@@ -338,17 +337,10 @@ bool MessageChatMarkers::isIncomingMarkable(const Jid &AStreamJid, const Message
 {
 	// Only one-to-one chat messages with visible content and an id can be
 	// acknowledged with a chat marker.
-	if (!isEnabled() || AMessage.type()!=Message::Chat || AMessage.body().isEmpty())
+	if (!isEnabled() || !isOneToOneMarkEligible(AStreamJid,AMessage,true))
 		return false;
 
 	if (AMessage.id().isEmpty())
-		return false;
-
-	// Markers are never sent for our own messages or carbon copies.
-	if (AStreamJid.isValid() && AMessage.fromJid().pBare()==AStreamJid.pBare())
-		return false;
-	if (!AMessage.stanza().firstElement("sent",NS_MESSAGE_CARBONS).isNull()
-		|| !AMessage.stanza().firstElement("received",NS_MESSAGE_CARBONS).isNull())
 		return false;
 
 	// Only messages which explicitly ask for a displayed marker are tracked.

@@ -6,6 +6,7 @@
 #include <definitions/messagemarks.h>
 #include <utils/logger.h>
 #include <utils/messageviewrange.h>
+#include <utils/messagemarkgate.h>
 #include <utils/options.h>
 #include <QTextBrowser>
 #include <QTextBlock>
@@ -195,13 +196,11 @@ bool MessageReceipts::messageReadWrite(int AOrder, const Jid &AStreamJid, Messag
 bool MessageReceipts::isOutgoingRequestable(const Jid &AStreamJid, const Message &AMessage) const
 {
 	// Only chat messages with visible content request a receipt (XEP-0184 §2.2.1).
-	if (AMessage.type()!=Message::Chat || AMessage.body().isEmpty())
+	if (!isOneToOneMarkEligible(AStreamJid,AMessage,false))
 		return false;
 
-	// Carbon copies and receipt confirmations never carry a request again.
-	if (!AMessage.stanza().firstElement("sent",NS_MESSAGE_CARBONS).isNull()
-		|| !AMessage.stanza().firstElement("received",NS_MESSAGE_CARBONS).isNull()
-		|| !AMessage.stanza().firstElement("received",NS_MESSAGE_RECEIPTS).isNull())
+	// Receipt confirmations never carry a request again.
+	if (!AMessage.stanza().firstElement("received",NS_MESSAGE_RECEIPTS).isNull())
 		return false;
 
 	if (!AMessage.stanza().firstElement("request",NS_MESSAGE_RECEIPTS).isNull())
@@ -213,15 +212,8 @@ bool MessageReceipts::isOutgoingRequestable(const Jid &AStreamJid, const Message
 
 bool MessageReceipts::isReceiptRequest(const Jid &AStreamJid, const Message &AMessage) const
 {
-	Q_UNUSED(AStreamJid);
-	// Same content limits as for outgoing requests.
-	if (AMessage.type()!=Message::Chat || AMessage.body().isEmpty())
-		return false;
-
-	// Mirrored carbon copies are processed by the client that received the
-	// original message, so they must not be acknowledged here (XEP-0184 §8.2).
-	if (!AMessage.stanza().firstElement("sent",NS_MESSAGE_CARBONS).isNull()
-		|| !AMessage.stanza().firstElement("received",NS_MESSAGE_CARBONS).isNull())
+	// Same content/carbon limits as for outgoing requests (XEP-0184 §8.2).
+	if (!isOneToOneMarkEligible(AStreamJid,AMessage,true))
 		return false;
 
 	// Only messages which explicitly ask for a receipt are acknowledged.
