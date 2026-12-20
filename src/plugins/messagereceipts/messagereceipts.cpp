@@ -7,6 +7,7 @@
 #include <utils/logger.h>
 #include <utils/messageviewrange.h>
 #include <utils/messagemarkgate.h>
+#include <utils/messagemarkalign.h>
 #include <utils/options.h>
 #include <QTextBrowser>
 #include <QTextBlock>
@@ -360,49 +361,7 @@ void MessageReceipts::applyReceiptMark(QTextBrowser *ABrowser, const QString &AM
 	if (glyphPos < 0)
 		return;
 
-	qreal usableWidth = ABrowser->viewport()->width() - 2*document->documentMargin();
-	QFontMetricsF metrics(ABrowser->font());
-	QTextBlock glyphBlock = document->findBlock(glyphPos);
-	QString glyph = glyphBlock.text().mid(glyphPos-glyphBlock.position(),1);
-	qreal markerWidth = metrics.horizontalAdvance(glyph) + 8;
-
-	// The mark is aligned to the right border of the view by a tab stop: the
-	// tab itself is added here because the html parser drops tab characters.
-	QTextCursor prev(document);
-	prev.setPosition(glyphPos);
-	prev.movePosition(QTextCursor::PreviousCharacter,QTextCursor::KeepAnchor);
-	if (prev.selectedText()!=QChar(0x0009))
-	{
-		QTextCursor tabCursor(document);
-		tabCursor.setPosition(glyphPos);
-		tabCursor.insertText(usableWidth>markerWidth ? QChar(0x0009) : QChar(0x0020));
-	}
-
-	if (usableWidth <= markerWidth)
-		return;
-
-	QTextCursor blockCursor(document);
-	blockCursor.setPosition(glyphPos);
-	QTextBlockFormat blockFormat = blockCursor.block().blockFormat();
-	QList<QTextOption::Tab> tabs = blockFormat.tabPositions();
-	int rightTab = -1;
-	for (int i=0; i<tabs.count(); i++)
-	{
-		if (tabs.at(i).type == QTextOption::RightTab)
-		{
-			rightTab = i;
-			break;
-		}
-	}
-	QTextOption::Tab tab;
-	tab.type = QTextOption::RightTab;
-	tab.position = usableWidth - markerWidth;
-	if (rightTab>=0)
-		tabs[rightTab] = tab;
-	else
-		tabs.append(tab);
-	blockFormat.setTabPositions(tabs);
-	blockCursor.setBlockFormat(blockFormat);
+	alignMarkGlyph(ABrowser,glyphPos,QString(QChar(ADelivered ? 0x2714 : 0x2713)));
 }
 
 bool MessageReceipts::isSupportedByContact(const Jid &AStreamJid, const Jid &AContactJid) const
