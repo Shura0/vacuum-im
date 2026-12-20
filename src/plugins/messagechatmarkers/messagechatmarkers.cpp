@@ -548,8 +548,13 @@ void MessageChatMarkers::patchDisplayedMarker(QTextBrowser *ABrowser, const QStr
 	int pos = -1;
 	for (int i=from; i<to; ++i)
 	{
-		const QChar ch = document->characterAt(i);
-		if (!ch.isSpace() && ch.unicode()!=0x0009)
+		const ushort code = document->characterAt(i).unicode();
+		// Never insert into the invisible tokens messagecorrect uses to pin
+		// content: splitting one makes the later in-place patch lose its slot
+		// and leaves the superseded version rendered as a separate message.
+		const bool hidden = (code>=0x200B && code<=0x200D)
+			|| (code>=0x2060 && code<=0x206F) || code==0xFEFF;
+		if (!hidden && code!=0x0009 && !QChar(code).isSpace())
 		{
 			pos = i+1;
 			break;
