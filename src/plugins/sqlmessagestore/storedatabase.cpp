@@ -300,7 +300,7 @@ bool StoreDatabase::createSchema()
 		" AND EXISTS (SELECT 1 FROM message p WHERE p.account=message.account"
 		"  AND p.contact=message.contact AND p.direction=message.direction"
 		"  AND p.body=message.body AND ABS(p.server_time-message.server_time)<=2"
-		"  AND p.id<message.id)");
+		"  AND p.hidden=0 AND p.id<message.id)");
 	// ...but a duplicate whose sibling knows the message was OMEMO must yield to it:
 	// the mark of a served row is taken from the row itself, so keeping the
 	// marker-less copy renders an encrypted message as the red open padlock.
@@ -502,6 +502,7 @@ void StoreDatabase::collapsePlainDuplicates()
 		QSqlQuery keeper(db);
 		keeper.prepare("SELECT id FROM message WHERE account=:a AND contact=:c AND direction=:d"
 			" AND body=:b AND ABS(server_time-:t)<=2 AND encryption>0"
+			" AND IFNULL(replaces_stanza_id,'')=''"
 			" ORDER BY (source=0) DESC, id ASC LIMIT 1");
 		keeper.bindValue(":a",groups.value(0));
 		keeper.bindValue(":c",groups.value(1));
