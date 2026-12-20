@@ -1211,6 +1211,10 @@ void ChatMessageHandler::showStyledMessage(IMessageChatWindow *AWindow, const Me
 	// A store-served correction carries no <replace> (there is no target block
 	// to patch), but it still deserves the edited mark.
 	options.edited = message.data(MDR_MESSAGE_EDITED).toBool();
+	// The store row (or the live message editor) supplies the delivery and
+	// displayed state; without it the mark handlers draw nothing, as before.
+	options.receiptState = message.data(MDR_MESSAGE_RECEIPT_STATE).toInt();
+	options.displayedState = message.data(MDR_MESSAGE_DISPLAYED_STATE).toInt();
 	if (options.time.secsTo(FWindowStatus.value(AWindow).createTime)>HISTORY_TIME_DELTA)
 		options.type |= IMessageStyleContentOptions::TypeHistory;
 

@@ -15,7 +15,8 @@ static inline QHash<int,QVariant> omemoPreservedRoles(const Message &AMessage)
 {
 	static const int roles[] = {
 		MDR_MESSAGE_DIRECTION, MDR_MESSAGE_ID, MDR_MESSAGE_ARCHIVE_ID,
-		MDR_MESSAGE_SOURCE, MDR_MESSAGE_EDITED, MDR_MESSAGE_STORE_ROW_ID
+		MDR_MESSAGE_SOURCE, MDR_MESSAGE_EDITED, MDR_MESSAGE_STORE_ROW_ID,
+		MDR_MESSAGE_RECEIPT_STATE, MDR_MESSAGE_DISPLAYED_STATE
 	};
 	QHash<int,QVariant> result;
 	for (int role : roles)

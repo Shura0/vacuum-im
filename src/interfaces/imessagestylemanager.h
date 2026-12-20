@@ -67,6 +67,8 @@ struct IMessageStyleContentOptions
 		direction = DirectionIn;
 		noScroll = false;
 		edited = false;
+		receiptState = 0;
+		displayedState = 0;
 	}
 	int kind;
 	int type;
@@ -84,6 +86,12 @@ struct IMessageStyleContentOptions
 	// for the "edited" mark without running the in-place patch: the store has
 	// already collapsed the correction chain into one visible row.
 	bool edited;
+	// Delivery/display marks of the message, taken from the store row or set
+	// by the message editors for a live message. Values are IMessageStore's
+	// ReceiptState / DisplayedState; 0 means "no mark" (and keeps the old
+	// plugins' behaviour of drawing nothing).
+	int receiptState;
+	int displayedState;
 	QString timeFormat;
 	QString senderId;
 	QString senderName;

@@ -55,9 +55,27 @@ int main(int argc, char **argv)
 			"plain store row is not marked as edited");
 	}
 
+	// 1b. The delivery/display state of a store row reaches the message roles.
+	{
+		SqlMessageStore store;
+		IMessageStoreRecord r;
+		r.streamJid = Jid("me@xmp.org");
+		r.contactJid = Jid("peer@xmp.org");
+		r.stanzaId = "marked-1";
+		r.body = "marked text";
+		r.receiptState = IMessageStore::ReceiptDelivered;
+		r.displayedState = IMessageStore::Displayed;
+		const Message m = store.recordToMessage(r);
+		CHECK(m.data(MDR_MESSAGE_RECEIPT_STATE).toInt()==IMessageStore::ReceiptDelivered,
+			"delivered row carries MDR_MESSAGE_RECEIPT_STATE");
+		CHECK(m.data(MDR_MESSAGE_DISPLAYED_STATE).toInt()==IMessageStore::Displayed,
+			"displayed row carries MDR_MESSAGE_DISPLAYED_STATE");
+	}
+
 	// 2. Options carry the flag (default off).
 	IMessageStyleContentOptions options;
 	CHECK(!options.edited,"edited flag defaults to false");
+	CHECK(options.receiptState==0 && options.displayedState==0,"mark states default to none");
 	options.edited = true;
 	options.messageId = "edit-1";
 

@@ -468,6 +468,12 @@ Message SqlMessageStore::recordToMessage(const IMessageStoreRecord &ARecord) con
 	// sorting by the id string silently reverses them.
 	if (ARecord.rowId > 0)
 		message.setData(MDR_MESSAGE_STORE_ROW_ID,ARecord.rowId);
+	// The delivery/display marks are row state, not stanza elements: history
+	// renders them from these roles instead of the plugins' old JSON files.
+	if (ARecord.receiptState > 0)
+		message.setData(MDR_MESSAGE_RECEIPT_STATE,ARecord.receiptState);
+	if (ARecord.displayedState > 0)
+		message.setData(MDR_MESSAGE_DISPLAYED_STATE,ARecord.displayedState);
 	// The OMEMO style handler restores the mark of replayed history from its
 	// <omemo status> marker (the file archive keeps it inside the stored
 	// stanza), so re-attach it here: without it a restored encrypted message
@@ -653,6 +659,24 @@ bool SqlMessageStore::makeRecord(IMessageStoreRecord &ARecord, const Jid &AStrea
 		ARecord.stanzaId = AMessage.id();
 	else if (!stanzaId.isNull())
 		ARecord.stanzaId = stanzaId.attribute("id");
+	// XEP-0359 ids stamped by our own server are the identity XEP-0490
+	// publishes; keep them separately from the origin id above.
+	if (!stanzaId.isNull() && stanzaId.attribute("by")==AStreamJid.bare())
+		ARecord.serverStanzaId = stanzaId.attribute("id");
+
+	// The editors add these elements before an outgoing stanza is archived, so
+	// the row is born with the correct mark state. Incoming markable messages
+	// get the "seen" state; a displayed marker upgrades it to cumulative later.
+	if (!AMessage.stanza().firstElement("request",NS_MESSAGE_RECEIPTS).isNull())
+	{
+		ARecord.receiptState = IMessageStore::ReceiptRequested;
+		ARecord.receiptTime = ARecord.serverTime.toSecsSinceEpoch();
+	}
+	if (!AMessage.stanza().firstElement("markable",NS_MESSAGE_MARKERS).isNull())
+	{
+		ARecord.displayedState = IMessageStore::DisplayMarkable;
+		ARecord.displayedTime = ARecord.serverTime.toSecsSinceEpoch();
+	}
 	// MAM replays carry the archive id in a data role (set by MamArchive), the
 	// only place the <result id=...> wrapper is visible. It also gives the
 	// dedup index a second, server-side identity for the same message.
