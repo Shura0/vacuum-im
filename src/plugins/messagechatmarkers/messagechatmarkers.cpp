@@ -552,11 +552,24 @@ void MessageChatMarkers::patchDisplayedMarker(QTextBrowser *ABrowser, const QStr
 		// Never insert into the invisible tokens messagecorrect uses to pin
 		// content: splitting one makes the later in-place patch lose its slot
 		// and leaves the superseded version rendered as a separate message.
+		// A low surrogate is the second half of the previous character and
+		// must never become an insertion point.
+		if (code>=0xDC00 && code<=0xDFFF)
+			continue;
 		const bool hidden = (code>=0x200B && code<=0x200D)
 			|| (code>=0x2060 && code<=0x206F) || code==0xFEFF;
 		if (!hidden && code!=0x0009 && !QChar(code).isSpace())
 		{
 			pos = i+1;
+			// The OMEMO padlock is a surrogate pair: inserting between its
+			// halves creates two orphan surrogates that paint as missing-
+			// glyph diamonds. Move past the whole character.
+			if (code>=0xD800 && code<=0xDBFF && pos<to)
+			{
+				const ushort next = document->characterAt(pos).unicode();
+				if (next>=0xDC00 && next<=0xDFFF)
+					++pos;
+			}
 			break;
 		}
 	}
