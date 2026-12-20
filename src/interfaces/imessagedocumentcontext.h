@@ -61,8 +61,13 @@ public:
     // Null cursor when the message was trimmed or the key is unknown.
     virtual QTextCursor messageMark(QTextDocument *ADocument, quint64 AContextId,
         const QString &AKey) const = 0;
+    // An in-place correction patch moves a rendered message block to another
+    // position. Cursors registered before that move become stale; call this
+    // after such a patch to drop all marks and invalidate their contexts.
+    // Body ranges are kept, so copy paths still work until the next render.
+    virtual void invalidateMessageMarks(QTextDocument *ADocument) = 0;
 };
 
-Q_DECLARE_INTERFACE(IMessageDocumentContextManager, "Vacuum.Plugin.IMessageDocumentContextManager/2.1")
+Q_DECLARE_INTERFACE(IMessageDocumentContextManager, "Vacuum.Plugin.IMessageDocumentContextManager/2.2")
 
 #endif // IMESSAGEDOCUMENTCONTEXT_H

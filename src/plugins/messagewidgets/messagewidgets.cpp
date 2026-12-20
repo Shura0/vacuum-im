@@ -473,6 +473,20 @@ QTextCursor MessageWidgets::messageMark(QTextDocument *ADocument, quint64 AConte
 	return QTextCursor();
 }
 
+void MessageWidgets::invalidateMessageMarks(QTextDocument *ADocument)
+{
+	const int index = documentContextIndex(ADocument);
+	if (index < 0)
+		return;
+	// Bump the generation as well: plugins still holding a context captured
+	// before the patch will fail isMessageContextValid() and won't re-register
+	// a mark at a stale position.
+	FDocumentMessageContexts[index].marks.clear();
+	++FDocumentMessageContexts[index].generation;
+	if (FDocumentMessageContexts[index].generation == 0)
+		FDocumentMessageContexts[index].generation = 1;
+}
+
 void MessageWidgets::onMessageDocumentDestroyed()
 {
 	QObject *object = sender();

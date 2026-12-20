@@ -106,6 +106,7 @@ public:
 		const QString &AKey, int APosition);
 	virtual QTextCursor messageMark(QTextDocument *ADocument, quint64 AContextId,
 		const QString &AKey) const;
+	virtual void invalidateMessageMarks(QTextDocument *ADocument);
 signals:
 	void addressCreated(IMessageAddress *AAddress);
 	void infoWidgetCreated(IMessageInfoWidget *AInfoWidget);

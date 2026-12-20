@@ -1102,7 +1102,11 @@ bool MessageCorrect::patchCorrectedMessage(QTextBrowser *ABrowser, ContentTrace 
 		LOG_INFO(QString("[MessageCorrect] message patched in place, id=%1").arg(AMessageId));
 	}
 
-	// The document was cut and recombined: restore the view position.
+	// The document was cut and recombined: mark cursors registered before the
+	// move are stale. Drop them so a late receipt/displayed marker cannot
+	// paint its glyph at the old position (a stray check on a new line).
+	if (FMessageContextManager != NULL)
+		FMessageContextManager->invalidateMessageMarks(document);
 	ABrowser->verticalScrollBar()->setSliderPosition(scrollPosition);
 	return true;
 }

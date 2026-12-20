@@ -49,6 +49,7 @@ public:
 	}
 	bool isMessageContextValid(const MessageDocumentContext &AContext) const override { return AContext.id!=0; }
 	int nextMessagePosition(const MessageDocumentContext &) const override { return -1; }
+	void invalidateMessageMarks(QTextDocument *) override { marks.clear(); }
 	void resetMessageContexts(QTextDocument *) override {}
 	void removeMessageContextsInRange(QTextDocument *, int, int) override {}
 	bool registerMessageBody(QTextDocument *, int, int) override { return true; }
