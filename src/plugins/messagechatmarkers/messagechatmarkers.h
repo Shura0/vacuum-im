@@ -64,12 +64,6 @@ signals:
 	void messageDisplayedReceived(const Jid &AStreamJid, const QString &AMessageId, const Jid &AContactJid);
 	void messageDisplayedSent(const Jid &AStreamJid, const QString &AMessageId, const Jid &AContactJid);
 protected:
-	struct PendingMarker
-	{
-		Jid streamJid;
-		Jid contactJid;
-		QString messageId;
-	};
 protected:
 	bool isEnabled() const;
 	bool isOutgoingMarkable(const Jid &AStreamJid, const Message &AMessage) const;
@@ -78,7 +72,6 @@ protected:
 	bool isSupportedByContact(const Jid &AStreamJid, const Jid &AContactJid) const;
 	void sendDisplayedMarker(const Jid &AStreamJid, const Jid &AContactJid, const QString &AMessageId);
 	void showDisplayedMarker(const Jid &AStreamJid, const QString &AMessageId, const Jid &AContactJid);
-	void storePendingMarker(const Jid &AStreamJid, const Message &AMessage);
 	void flushDisplayedMarkers(IMessageChatWindow *AWindow);
 	bool isChatWindowDisplayed(IMessageChatWindow *AWindow) const;
 	IMessageChatWindow *findChatWindow(QWidget *AStyleWidget) const;
@@ -107,7 +100,9 @@ private:
 	QHash<QString, MessageDocumentContext> FMarkContexts;
 	// Messages whose displayed glyph was already inserted in this session.
 	QSet<QString> FPatchedDisplayed;
-	QHash<QString, PendingMarker> FPendingMarkers;
+	// Live hint only: the store row may still be in the writer queue when a
+	// markable stanza arrives. The store is authoritative after a restart.
+	QHash<QString, QString> FPendingHints;
 };
 
 #endif // MESSAGECHATMARKERS_H

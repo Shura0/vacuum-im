@@ -208,7 +208,7 @@ bool MessageChatMarkers::messageReadWrite(int AOrder, const Jid &AStreamJid, Mes
 		{
 			LOG_STRM_DEBUG(AStreamJid,QString("Chat marker pending, from=%1, id=%2").arg(AMessage.from(),AMessage.id()));
 			AMessage.setData(MDR_MESSAGE_DISPLAYED_STATE,IMessageStore::DisplayMarkable);
-			storePendingMarker(AStreamJid,AMessage);
+			FPendingHints.insert(chatKey(AStreamJid,AMessage.fromJid()),AMessage.id());
 		}
 	}
 	return false;
@@ -227,19 +227,27 @@ bool MessageChatMarkers::messageStyleContentInsert(int AOrder, QWidget *AWidget,
 		return true;
 
 	// The chat window is being rendered, so messages which are visible now
-	// can be acknowledged as displayed to the sender.
+	// can be acknowledged as displayed to the sender. The pending marker is
+	// taken from the store (so it survives a restart); the in-memory hint only
+	// covers a live stanza whose row is still in the writer queue.
 	IMessageChatWindow *window = findChatWindow(AWidget);
-	if (window != NULL && FPendingMarkers.contains(chatKey(window->streamJid(),window->contactJid())))
+	if (window != NULL && isChatWindowDisplayed(window))
 	{
-		QPointer<QWidget> page = window->instance();
-		QTimer::singleShot(0,this,[this,page]() {
-			if (page != NULL)
-			{
-				IMessageChatWindow *window = qobject_cast<IMessageChatWindow *>(page.data());
-				if (window != NULL)
-					flushDisplayedMarkers(window);
-			}
-		});
+		const QString key = chatKey(window->streamJid(),window->contactJid());
+		const bool pending = FPendingHints.contains(key) ||
+			(FMessageStore != NULL && !FMessageStore->pendingMarkerId(window->streamJid(),window->contactJid()).isEmpty());
+		if (pending)
+		{
+			QPointer<QWidget> page = window->instance();
+			QTimer::singleShot(0,this,[this,page]() {
+				if (page != NULL)
+				{
+					IMessageChatWindow *window = qobject_cast<IMessageChatWindow *>(page.data());
+					if (window != NULL)
+						flushDisplayedMarkers(window);
+				}
+			});
+		}
 	}
 	return true;
 }
@@ -459,17 +467,6 @@ void MessageChatMarkers::showDisplayedMarker(const Jid &AStreamJid, const QStrin
 	}
 }
 
-void MessageChatMarkers::storePendingMarker(const Jid &AStreamJid, const Message &AMessage)
-{
-	PendingMarker marker;
-	marker.streamJid = AStreamJid;
-	marker.contactJid = AMessage.fromJid();
-	marker.messageId = AMessage.id();
-	// Only the most recent request per chat is relevant: the marker carries
-	// the semantic of "all messages up to this point".
-	FPendingMarkers.insert(chatKey(AStreamJid,AMessage.fromJid()),marker);
-}
-
 void MessageChatMarkers::flushDisplayedMarkers(IMessageChatWindow *AWindow)
 {
 	if (AWindow==NULL || !isEnabled())
@@ -479,9 +476,22 @@ void MessageChatMarkers::flushDisplayedMarkers(IMessageChatWindow *AWindow)
 	if (!isChatWindowDisplayed(AWindow))
 		return;
 
-	PendingMarker marker = FPendingMarkers.take(chatKey(AWindow->streamJid(),AWindow->contactJid()));
-	if (!marker.messageId.isEmpty())
-		sendDisplayedMarker(marker.streamJid,marker.contactJid,marker.messageId);
+	const Jid stream = AWindow->streamJid();
+	const Jid contact = AWindow->contactJid();
+	const QString key = chatKey(stream,contact);
+	QString messageId = FMessageStore!=NULL ? FMessageStore->pendingMarkerId(stream,contact) : QString();
+	if (messageId.isEmpty())
+		messageId = FPendingHints.value(key);   // row not committed yet
+	if (messageId.isEmpty())
+		return;
+
+	sendDisplayedMarker(stream,contact,messageId);
+	FPendingHints.remove(key);
+	// One watermark for the chat: acknowledging the marker also records that
+	// we have read everything up to it, for XEP-0490 and future unread state.
+	if (FMessageStore != NULL)
+		FMessageStore->setMessageDisplayed(stream,contact,messageId,
+			IMessageStore::Displayed,QDateTime::currentDateTime());
 }
 
 bool MessageChatMarkers::isChatWindowDisplayed(IMessageChatWindow *AWindow) const
@@ -528,8 +538,8 @@ void MessageChatMarkers::onTabWindowCreated(IMessageTabWindow *AWindow)
 void MessageChatMarkers::onCurrentTabPageChanged(IMessageTabPage *APage)
 {
 	IMessageChatWindow *window = APage!=NULL ? qobject_cast<IMessageChatWindow *>(APage->instance()) : NULL;
-	if (window != NULL && FPendingMarkers.contains(chatKey(window->streamJid(),window->contactJid())))
-		flushDisplayedMarkers(window);
+	if (window != NULL)
+		flushDisplayedMarkers(window);   // checks the store watermark itself
 }
 
 QString MessageChatMarkers::chatKey(const Jid &AStreamJid, const Jid &AContactJid)
