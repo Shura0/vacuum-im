@@ -438,8 +438,9 @@ bool MessageWidgets::registerMessageMark(QTextDocument *ADocument, quint64 ACont
 	const QString &AKey, int APosition)
 {
 	const int index = documentContextIndex(ADocument);
-	if (index < 0 || AContextId == 0 || AKey.isEmpty() || APosition < 0)
-		return false;
+	if (index < 0 || AContextId == 0 || AKey.isEmpty() || APosition < 0
+		|| APosition >= ADocument->characterCount())
+		return false;   // a context captured before an in-place patch can be stale
 
 	QList<MessageMark> &marks = FDocumentMessageContexts[index].marks;
 	for (MessageMark &mark : marks)

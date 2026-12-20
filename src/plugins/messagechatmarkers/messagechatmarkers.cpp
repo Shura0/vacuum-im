@@ -540,7 +540,12 @@ void MessageChatMarkers::patchDisplayedMarker(QTextBrowser *ABrowser, const QStr
 	// check when there is one), so both glyphs read as a "double check" pair.
 	// Only this message's marks region is inspected - no document-wide search
 	// and no invisible locator that could collide with an older message.
-	int pos = from;
+	// A context captured before an in-place correction patch can be stale; if
+	// its region holds no mark at all, do not insert anything - a glyph placed
+	// at a block boundary would appear as a stray check on a separate line.
+	if (from < 0 || to > document->characterCount())
+		return;
+	int pos = -1;
 	for (int i=from; i<to; ++i)
 	{
 		const QChar ch = document->characterAt(i);
@@ -550,6 +555,8 @@ void MessageChatMarkers::patchDisplayedMarker(QTextBrowser *ABrowser, const QStr
 			break;
 		}
 	}
+	if (pos < 0 || pos >= document->characterCount())
+		return;
 	QTextCursor cursor(document);
 	cursor.setPosition(pos);
 	cursor.insertHtml(QString("<span class=\"%1\">&#10004;</span>").arg(MSMC_MARK_DISPLAYED));
