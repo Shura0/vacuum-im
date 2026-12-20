@@ -39,6 +39,8 @@ public:
 	bool findMessage(const Jid &, const QString &, IMessageStoreRecord &) override { return false; }
 	bool findMessage(const Jid &, const Jid &, const QString &, IMessageStoreRecord &) override { return false; }
 	bool findMessageByTime(const Jid &, const Jid &, qint64, IMessageStoreRecord &) override { return false; }
+	bool setMessageReceipt(const Jid &, const Jid &, const QString &, int, const QDateTime &) override { return false; }
+	bool setMessageDisplayed(const Jid &, const Jid &, const QString &, int, const QDateTime &) override { return false; }
 	bool isCovered(const Jid &, const Jid &, const QDateTime &AFrom, const QDateTime &) override
 	{ coveredFrom = AFrom; return covered; }
 	QDateTime oldestMessageTime(const Jid &, const Jid &) override { return oldest; }

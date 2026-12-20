@@ -60,6 +60,10 @@ public:
 		const QString &AId, IMessageStoreRecord &ARecord);
 	virtual bool findMessageByTime(const Jid &AStreamJid, const Jid &AContactJid,
 		qint64 AServerSeconds, IMessageStoreRecord &ARecord);
+	virtual bool setMessageReceipt(const Jid &AStreamJid, const Jid &AContactJid,
+		const QString &AStanzaId, int AState, const QDateTime &ATime);
+	virtual bool setMessageDisplayed(const Jid &AStreamJid, const Jid &AContactJid,
+		const QString &AStanzaId, int AState, const QDateTime &ATime);
 	virtual QList<IMessageStoreRange> loadRanges(const Jid &AStreamJid, const Jid &AWith);
 	virtual bool isCovered(const Jid &AStreamJid, const Jid &AWith,
 		const QDateTime &AFrom, const QDateTime &ATo);

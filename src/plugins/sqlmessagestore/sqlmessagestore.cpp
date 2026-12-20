@@ -551,6 +551,25 @@ bool SqlMessageStore::findMessageByTime(const Jid &AStreamJid, const Jid &AConta
 	return ARecord.rowId > 0 && !ARecord.body.isEmpty();
 }
 
+bool SqlMessageStore::setMessageReceipt(const Jid &AStreamJid, const Jid &AContactJid,
+	const QString &AStanzaId, int AState, const QDateTime &ATime)
+{
+	if (!FStore->isReady() || AStanzaId.isEmpty())
+		return false;
+	// The row may still be in the writer queue when a receipt arrives.
+	waitWrites();
+	return FStore->setMessageReceipt(AStreamJid,AContactJid,AStanzaId,AState,ATime.toSecsSinceEpoch());
+}
+
+bool SqlMessageStore::setMessageDisplayed(const Jid &AStreamJid, const Jid &AContactJid,
+	const QString &AStanzaId, int AState, const QDateTime &ATime)
+{
+	if (!FStore->isReady() || AStanzaId.isEmpty())
+		return false;
+	waitWrites();
+	return FStore->setMessageDisplayed(AStreamJid,AContactJid,AStanzaId,AState,ATime.toSecsSinceEpoch());
+}
+
 QList<IMessageStoreRange> SqlMessageStore::loadRanges(const Jid &AStreamJid, const Jid &AWith)
 {
 	// A reader must also see the windows that are still buffered from the

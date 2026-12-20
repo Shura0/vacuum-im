@@ -24,7 +24,8 @@ class QTimer;
 //             to_id, to_time, from_end)
 //     INDEX  (account, archive_jid, with_jid, to_time)
 // Later versions: v2 added payload_key, v3 added edit_time, v4 added is_note
-// (the status lines and call notes ride in the collection body).
+// (the status lines and call notes ride in the collection body), v5 added the
+// FTS5 index, v6 added the delivery/display marks and the server stanza id.
 //
 // The partial unique indexes collapse the live copy, the carbon copy and the
 // MAM replay of the same stanza into one row (INSERT OR IGNORE); corrections
@@ -74,6 +75,12 @@ public:
 	// the account-wide behaviour for content-addressed ids (payload hashes).
 	IMessageStoreRecord findMessage(const Jid &AStreamJid, const Jid &AContactJid, const QString &AId);
 	IMessageStoreRecord findMessageByTime(const Jid &AStreamJid, const Jid &AContactJid, qint64 AServerSeconds);
+	// Forward-only updates of the receipt/displayed mark of a stored message.
+	// Displayed marks every earlier row of the conversation as displayed too.
+	bool setMessageReceipt(const Jid &AStreamJid, const Jid &AContactJid,
+		const QString &AStanzaId, int AState, qint64 ATime);
+	bool setMessageDisplayed(const Jid &AStreamJid, const Jid &AContactJid,
+		const QString &AStanzaId, int AState, qint64 ATime);
 	QList<IMessageStoreRange> loadRanges(const Jid &AStreamJid, const Jid &AWith);
 	// True when the disjoint ranges of the conversation cover the whole window.
 	bool isCovered(const Jid &AStreamJid, const Jid &AWith,
@@ -119,6 +126,7 @@ private:
 	void purgeOmemoPlaceholders();
 	void collapsePlainDuplicates();
 	void applyEncryptionInfo(qint64 ARowId, const IMessageStoreRecord &ARecord);
+	void applyMarkInfo(qint64 ARowId, const IMessageStoreRecord &ARecord);
 };
 
 #endif // STOREDATABASE_H
