@@ -274,6 +274,7 @@ bool MessageWidgets::beginMessageContext(QTextDocument *ADocument, MessageDocume
 	messageMarker.id = id;
 	messageMarker.cursor = marker;
 	messageMarker.atStart = atStart;
+	messageMarker.messageId = AContext.messageId;
 	contexts.markers.append(messageMarker);
 
 	AContext.document = ADocument;
@@ -437,6 +438,22 @@ void MessageWidgets::invalidateMessageContexts(QTextDocument *ADocument)
 	++contexts.generation;
 	if (contexts.generation == 0)
 		contexts.generation = 1;
+}
+
+void MessageWidgets::reanchorMessage(QTextDocument *ADocument, const QString &AMessageId, int APosition)
+{
+	const int index = documentContextIndex(ADocument);
+	if (index < 0 || AMessageId.isEmpty() || ADocument==NULL)
+		return;
+	QList<MessageMarker> &markers = FDocumentMessageContexts[index].markers;
+	for (MessageMarker &marker : markers)
+	{
+		if (marker.messageId != AMessageId)
+			continue;
+		const int pos = qBound(0,APosition-1,ADocument->characterCount()-1);
+		marker.atStart = pos == 0;
+		marker.cursor.setPosition(marker.atStart ? 0 : pos);
+	}
 }
 
 void MessageWidgets::onMessageDocumentDestroyed()

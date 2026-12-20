@@ -17,6 +17,7 @@ struct MessageDocumentContext
     quint64 generation = 0;
     quint64 id = 0;
     bool atStart = false;
+    QString messageId;   // set by the mark plugins for reanchoring after a patch
 };
 
 // Owns message-boundary bookkeeping for text-based message views. Feature
@@ -54,8 +55,11 @@ public:
     // invalidated, otherwise a late receipt patches a different message.
     // Only the boundary markers are dropped; body ranges stay for copying.
     virtual void invalidateMessageContexts(QTextDocument *ADocument) = 0;
+    // messagecorrect moves a message block in place; reanchor the contexts of
+    // that message to the new position so its marks still patch correctly.
+    virtual void reanchorMessage(QTextDocument *ADocument, const QString &AMessageId, int APosition) = 0;
 };
 
-Q_DECLARE_INTERFACE(IMessageDocumentContextManager, "Vacuum.Plugin.IMessageDocumentContextManager/2.1")
+Q_DECLARE_INTERFACE(IMessageDocumentContextManager, "Vacuum.Plugin.IMessageDocumentContextManager/2.2")
 
 #endif // IMESSAGEDOCUMENTCONTEXT_H

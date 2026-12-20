@@ -285,6 +285,7 @@ QString MessageChatMarkers::messageStyleContentSlot(int AOrder, QWidget *AWidget
 		MessageDocumentContext context;
 		if (FMessageContextManager->beginMessageContext(browser->document(),context))
 		{
+			context.messageId = AOptions.messageId;
 			for (QHash<QString, MessageDocumentContext>::iterator it=FMarkContexts.begin(); it!=FMarkContexts.end(); )
 			{
 				if (!FMessageContextManager->isMessageContextValid(it.value()) || it.key()==AOptions.messageId)

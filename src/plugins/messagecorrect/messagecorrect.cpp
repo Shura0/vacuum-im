@@ -1116,11 +1116,18 @@ bool MessageCorrect::patchCorrectedMessage(QTextBrowser *ABrowser, ContentTrace 
 		LOG_INFO(QString("[MessageCorrect] message patched in place, id=%1").arg(AMessageId));
 	}
 
-	// The document was cut and recombined: contexts captured before the move
-	// are stale. Drop them so a late receipt/displayed marker cannot patch a
-	// different message through an old boundary.
+	// The document was cut and recombined: move this message's mark contexts
+	// to the block where its text now lives. Other messages keep their
+	// contexts, and this one keeps its marks (a late receipt still paints).
 	if (FMessageContextManager != NULL)
-		FMessageContextManager->invalidateMessageContexts(document);
+	{
+		const QTextCursor pin = document->find(ATrace->slotList.at(targetIndex).endToken);
+		const int newStart = pin.isNull() ? -1 : pin.block().position()+1;
+		if (newStart > 0)
+			FMessageContextManager->reanchorMessage(document,AMessageId,newStart);
+		else
+			FMessageContextManager->invalidateMessageContexts(document);
+	}
 	ABrowser->verticalScrollBar()->setSliderPosition(scrollPosition);
 	return true;
 }

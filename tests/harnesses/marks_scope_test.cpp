@@ -56,6 +56,7 @@ public:
 		}
 		return -1;
 	}
+	void reanchorMessage(QTextDocument *, const QString &, int) override {}
 	void invalidateMessageContexts(QTextDocument *ADocument) override
 	{
 		for (int i=markers.count()-1; i>=0; i--)
