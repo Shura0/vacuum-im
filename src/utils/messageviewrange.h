@@ -93,4 +93,27 @@ inline bool findMessageToken(QTextDocument *ADocument,
 	return true;
 }
 
+// Resolves a visible mark glyph inside this one message's marks region and
+// registers it as a live anchor for later patches. The glyph is visible text
+// (a check or a pencil), not a hidden hash locator: a collision can only be
+// with another mark of the same message, never with an older message.
+inline bool registerMarkAnchor(QTextDocument *ADocument,
+                               IMessageDocumentContextManager *AManager,
+                               const MessageDocumentContext &AContext,
+                               const QString &AKey, const QString &AGlyph,
+                               int &APosition)
+{
+    APosition = -1;
+    if (ADocument==NULL || AManager==NULL || AGlyph.isEmpty())
+        return false;
+    int from = -1, to = -1;
+    if (!messageMarksRange(ADocument,AManager,AContext,from,to))
+        return false;
+    const QTextCursor found = ADocument->find(AGlyph,from);
+    if (found.isNull() || found.selectionStart()<from || found.selectionEnd()>to)
+        return false;
+    APosition = found.selectionStart();
+    return AManager->registerMessageMark(ADocument,AContext.id,AKey,APosition);
+}
+
 #endif // MESSAGEVIEWRANGE_H

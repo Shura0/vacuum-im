@@ -28,27 +28,10 @@
 // <markable/> is acknowledged with a <displayed/> marker as soon as the chat
 // window is actually shown to the user.
 //
-// The state of an outgoing message is bound to the message in the style
-// document with an invisible per-message token (a different zero-width
-// sequence than the one used by the message receipts plugin) which is placed
-// by the message style template through the %contentSlot:marks% slot. Once a
-// chat marker is received all messages up to the referenced one are marked as
-// displayed, so the marker semantics stay cumulative like the spec requires.
-
-// Builds an invisible tag which binds a chat marker to a given stanza id.
-static QString messageMarkerToken(const QString &AMessageId)
-{
-	quint32 hash = qHash(AMessageId);
-	QString token;
-	static const ushort keys[] = {0x2063,0x2062,0x2061,0x2060,0x200D,0x200C,0x200B};
-	const int keyCount = sizeof(keys)/sizeof(keys[0]);
-	for (int i=0; i<6; i++)
-	{
-		token += QChar(keys[hash % keyCount]);
-		hash >>= 3;
-	}
-	return token;
-}
+// The visible double-check glyph is inserted through the %contentSlot:marks%
+// slot of an outgoing message and patched through a registered document
+// anchor when the peer confirms it. The marker semantics stay cumulative:
+// everything up to the referenced message becomes displayed, not only it.
 
 MessageChatMarkers::MessageChatMarkers()
 {
@@ -307,7 +290,9 @@ QString MessageChatMarkers::messageStyleContentSlot(int AOrder, QWidget *AWidget
 		});
 		FPatchedDisplayed.insert(AOptions.messageId);
 	}
-	return messageMarkerToken(AOptions.messageId);
+	// No placeholder is inserted: a late displayed marker writes the glyph
+	// directly at the message's marks position through its anchor.
+	return QString();
 }
 
 bool MessageChatMarkers::isEnabled() const
@@ -539,28 +524,35 @@ QString MessageChatMarkers::chatKey(const Jid &AStreamJid, const Jid &AContactJi
 	return AStreamJid.pBare()+"\n"+AContactJid.pBare();
 }
 
-bool MessageChatMarkers::findMarkerToken(QTextBrowser *ABrowser, const QString &AMessageId,
-	const QString &AToken, QTextCursor &AFound) const
-{
-	if (ABrowser==NULL)
-		return false;
-	return findMessageToken(ABrowser->document(),FMessageContextManager,
-		FMarkContexts.value(AMessageId),AToken,AFound);
-}
-
 void MessageChatMarkers::patchDisplayedMarker(QTextBrowser *ABrowser, const QString &AMessageId) const
 {
-	if (ABrowser==NULL || AMessageId.isEmpty())
+	if (ABrowser==NULL || AMessageId.isEmpty() || FMessageContextManager==NULL)
 		return;
-
-	// The token is only six zero-width characters: in a long chat it can
-	// collide with an older message, so restrict the search to this one.
-	QTextCursor found;
-	if (!findMarkerToken(ABrowser,AMessageId,messageMarkerToken(AMessageId),found))
+	QTextDocument *document = ABrowser->document();
+	const MessageDocumentContext context = FMarkContexts.value(AMessageId);
+	int from = -1, to = -1;
+	if (!messageMarksRange(document,FMessageContextManager,context,from,to))
 		return;
+	if (!FMessageContextManager->messageMark(document,context.id,QStringLiteral("displayed")).isNull())
+		return;   // already painted
 
-	// Placed right after the delivery check of the receipts plugin so both
-	// marks read as a single "double check" pair.
-	found.insertHtml(QString("<span class=\"%1\">&#10004;</span>").arg(MSMC_MARK_DISPLAYED));
+	// Placed right after the first visible mark of this message (the delivery
+	// check when there is one), so both glyphs read as a "double check" pair.
+	// Only this message's marks region is inspected - no document-wide search
+	// and no invisible locator that could collide with an older message.
+	int pos = from;
+	for (int i=from; i<to; ++i)
+	{
+		const QChar ch = document->characterAt(i);
+		if (!ch.isSpace() && ch.unicode()!=0x0009)
+		{
+			pos = i+1;
+			break;
+		}
+	}
+	QTextCursor cursor(document);
+	cursor.setPosition(pos);
+	cursor.insertHtml(QString("<span class=\"%1\">&#10004;</span>").arg(MSMC_MARK_DISPLAYED));
+	FMessageContextManager->registerMessageMark(document,context.id,QStringLiteral("displayed"),pos);
 }
 

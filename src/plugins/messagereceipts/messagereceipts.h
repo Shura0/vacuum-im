@@ -61,8 +61,9 @@ protected:
 	void showMessageReceipt(const Jid &AStreamJid, const QString &AMessageId, const Jid &AContactJid);
 	bool isSupportedByContact(const Jid &AStreamJid, const Jid &AContactJid) const;
 	void applyReceiptMark(QTextBrowser *ABrowser, const QString &AMessageId, bool ADelivered) const;
-	bool findReceiptToken(QTextBrowser *ABrowser, const QString &AMessageId,
-		const QString &AToken, QTextCursor &AFound) const;
+	// Resolves this message's visible check glyph once and registers it as a
+	// live anchor; later patches use the anchor instead of searching the text.
+	bool ensureReceiptAnchor(QTextBrowser *ABrowser, const QString &AMessageId, bool ADelivered) const;
 private:
 	IPluginManager *FPluginManager;
 	IStanzaProcessor *FStanzaProcessor;

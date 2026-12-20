@@ -64,6 +64,9 @@ public:
 		for (int i=bodies.count()-1; i>=0; i--)
 			if (bodies.at(i).start.document()==ADocument)
 				bodies.removeAt(i);
+		for (auto it=marks.begin(); it!=marks.end(); )
+			if (it.value().document()==ADocument) it=marks.erase(it);
+			else ++it;
 	}
 	void removeMessageContextsInRange(QTextDocument *ADocument, int APosition, int ALength) override
 	{
@@ -128,17 +131,17 @@ int main(int argc, char **argv)
 
 	QTextDocument doc;
 	MockContextManager mgr;
-	// The same token for both messages: the old whole-document find() would
-	// always land on the first one.
-	const QString token = QString(QChar(0x200B))+QChar(0x200C)+QChar(0x2060)
-		+QChar(0x2061)+QChar(0x2062)+QChar(0x2063);
+	// The same visible mark glyph for both messages: a document-wide find()
+	// would always land on the first one. The anchor path binds each glyph to
+	// its own message instead.
+	const QString token = QStringLiteral("\u2714");
 
 	MessageDocumentContext first, second;
 	const int firstBodyEnd = appendMessage(&doc,mgr,"first body",token,first);
 	const int secondBodyEnd = appendMessage(&doc,mgr,"second body",token,second);
 
 	CHECK(firstBodyEnd < secondBodyEnd,"two messages appended in order");
-	CHECK(doc.toPlainText().count(token)==2,"locator appears twice in the document");
+	CHECK(doc.toPlainText().count(token)==2,"mark glyph appears twice in the document");
 
 	QTextCursor found;
 	CHECK(findMessageToken(&doc,&mgr,first,token,found),"first message token found");
@@ -147,6 +150,19 @@ int main(int argc, char **argv)
 	found = QTextCursor();
 	CHECK(findMessageToken(&doc,&mgr,second,token,found),"second message token found");
 	CHECK(found.selectionStart()==secondBodyEnd,"colliding lookup lands on second message");
+
+	// Visible glyphs resolve to anchors bound to the owning message only.
+	int firstAnchor = -1, secondAnchor = -1;
+	CHECK(registerMarkAnchor(&doc,&mgr,first,QStringLiteral("receipt"),QStringLiteral("\u2714"),firstAnchor),
+		"first glyph anchor registered");
+	CHECK(registerMarkAnchor(&doc,&mgr,second,QStringLiteral("receipt"),QStringLiteral("\u2714"),secondAnchor),
+		"colliding glyph anchor registered for the second message");
+	CHECK(firstAnchor==firstBodyEnd && secondAnchor==secondBodyEnd,
+		"two anchors with the same glyph stay in their own messages");
+	CHECK(mgr.messageMark(&doc,first.id,QStringLiteral("receipt")).position()==firstBodyEnd,
+		"first anchor cursor follows its message");
+	CHECK(mgr.messageMark(&doc,second.id,QStringLiteral("receipt")).position()==secondBodyEnd,
+		"second anchor cursor follows its message");
 
 	// A context whose message was trimmed away must not match anything.
 	mgr.resetMessageContexts(&doc);
