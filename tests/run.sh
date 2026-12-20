@@ -87,6 +87,7 @@ build_and_run pin_oldest \
 
 echo "== OMEMO rebuild roles =="
 build_and_run omemo_roles "$H/omemo_roles_test.cpp" "" "$ROOT/src/plugins/omemo" "Core Gui Widgets Xml"
+build_and_run omemo_status "$H/omemo_status_test.cpp" "" "$ROOT/src/plugins/omemo" "Core Xml"
 
 echo "== per-message mark lookup =="
 build_and_run marks_scope "$H/marks_scope_test.cpp" "" "" "Core Gui Xml"

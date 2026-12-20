@@ -781,7 +781,7 @@ bool Omemo::decryptMessage(const Jid &AStreamJid, Message &AMessage, int ADirect
 
 	QDomElement marker = AMessage.stanza().firstElement(QStringLiteral("omemo"),
 		QString::fromLatin1(OMEMO_NS_STATUS));
-	if (!marker.isNull() && !FMessageStatus.contains(AMessage.id()))
+	if (!marker.isNull() && omemoStoredStatusApplies(AMessage,FMessageStatus.contains(AMessage.id())))
 	{
 		int status = statusFromName(marker.attribute(QStringLiteral("status")));
 		if (status == StatusNotEncrypted || status == StatusUnencryptedExpected)
