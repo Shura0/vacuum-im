@@ -11,9 +11,12 @@
 // query the ranges, they never scan the text: invisible anchors kept in the
 // text depend on the font coverage, and the old permanent bounds painted as
 // glyph boxes on Windows (the system fonts miss the Specials block).
-// The mark plugins still use U+200B..U+200D and U+2060..U+206F as their
-// invisible anchors; those code points are covered by the system fonts of
-// both platforms.
+// Receipts, chat markers and the edited pencil no longer place invisible
+// anchors in the text at all: they resolve their visible glyph once inside
+// the message's marks region and keep a live QTextCursor from
+// IMessageDocumentContextManager/2.1. The remaining legacy zero-width tokens
+// (the OMEMO/reaction anchors and messagecorrect's live-patch pins) are
+// tolerated because both platforms' fonts cover U+200B..U+200D/U+2060..U+206F.
 #define SMS_MESSAGE_BODY_START             QChar(0xFFF9)
 #define SMS_MESSAGE_BODY_END               QChar(0xFFFA)
 

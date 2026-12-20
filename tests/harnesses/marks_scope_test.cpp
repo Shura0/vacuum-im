@@ -1,7 +1,7 @@
-// Offscreen check of the per-message mark lookup: two messages whose
-// invisible locators collide must still be patched independently. The
-// helper in utils/messageviewrange.h restricts QTextDocument::find() to the
-// region of the document registered for the owning message.
+// Offscreen check of per-message mark anchors: two messages with the same
+// visible mark glyph must still resolve to independent live anchors. The
+// helpers in utils/messageviewrange.h restrict the lookup to the document
+// region registered for the owning message.
 #include <QCoreApplication>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -143,14 +143,6 @@ int main(int argc, char **argv)
 	CHECK(firstBodyEnd < secondBodyEnd,"two messages appended in order");
 	CHECK(doc.toPlainText().count(token)==2,"mark glyph appears twice in the document");
 
-	QTextCursor found;
-	CHECK(findMessageToken(&doc,&mgr,first,token,found),"first message token found");
-	CHECK(found.selectionStart()==firstBodyEnd,"first lookup lands on first message");
-
-	found = QTextCursor();
-	CHECK(findMessageToken(&doc,&mgr,second,token,found),"second message token found");
-	CHECK(found.selectionStart()==secondBodyEnd,"colliding lookup lands on second message");
-
 	// Visible glyphs resolve to anchors bound to the owning message only.
 	int firstAnchor = -1, secondAnchor = -1;
 	CHECK(registerMarkAnchor(&doc,&mgr,first,QStringLiteral("receipt"),QStringLiteral("\u2714"),firstAnchor),
@@ -164,21 +156,14 @@ int main(int argc, char **argv)
 	CHECK(mgr.messageMark(&doc,second.id,QStringLiteral("receipt")).position()==secondBodyEnd,
 		"second anchor cursor follows its message");
 
-	// A context whose message was trimmed away must not match anything.
+	// A context whose message was trimmed away has neither region nor anchor.
 	mgr.resetMessageContexts(&doc);
-	found = QTextCursor();
-	CHECK(!findMessageToken(&doc,&mgr,second,token,found),"invalid context finds no token");
-
-	// A message with no registered context must not trigger a document-wide
-	// search even though the token exists twice in the document.
-	found = QTextCursor();
-	CHECK(!findMessageToken(&doc,&mgr,MessageDocumentContext(),token,found),
-		"unregistered message finds no token");
-
-	// Without a manager the old behaviour is preserved.
-	found = QTextCursor();
-	CHECK(findMessageToken(&doc,NULL,MessageDocumentContext(),token,found),"fallback lookup works");
-	CHECK(found.selectionStart()==firstBodyEnd,"fallback uses whole-document find");
+	int from = -1, to = -1;
+	CHECK(!messageMarksRange(&doc,&mgr,second,from,to),"invalid context has no marks region");
+	CHECK(mgr.messageMark(&doc,second.id,QStringLiteral("receipt")).isNull(),
+		"trimmed message drops its mark anchor");
+	CHECK(!registerMarkAnchor(&doc,&mgr,MessageDocumentContext(),QStringLiteral("receipt"),token,from),
+		"unregistered message gets no anchor");
 
 	return failed;
 }
