@@ -264,7 +264,7 @@ void MessageReceipts::showMessageReceipt(const Jid &AStreamJid, const QString &A
 	QTextCursor found = FMessageContextManager->messageMark(browser->document(),
 		FMarkContexts.value(AMessageId).id,QStringLiteral("receipt"));
 	const int glyphPos = found.position();
-	if (glyphPos < 0 || glyphPos >= browser->document()->characterCount())
+	if (glyphPos < 0 || glyphPos+1 >= browser->document()->characterCount())
 		return;
 	found.setPosition(glyphPos+1,QTextCursor::KeepAnchor);
 	found.insertHtml(receiptMarkHtml(true));
@@ -361,7 +361,7 @@ void MessageReceipts::applyReceiptMark(QTextBrowser *ABrowser, const QString &AM
 	const QTextCursor loc = FMessageContextManager->messageMark(document,
 		FMarkContexts.value(AMessageId).id,QStringLiteral("receipt"));
 	const int glyphPos = loc.position();
-	if (glyphPos < 0)
+	if (glyphPos < 0 || glyphPos >= document->characterCount())
 		return;
 
 	alignMarkGlyph(ABrowser,glyphPos,QString(QChar(ADelivered ? 0x2714 : 0x2713)));
