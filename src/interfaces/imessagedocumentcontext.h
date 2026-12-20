@@ -49,8 +49,20 @@ public:
     // document, in document order. Views which copy a selection intersect
     // it with these ranges (see TextManager::getCopyableText).
     virtual QList< QPair<int,int> > messageBodyRanges(QTextDocument *ADocument) const = 0;
+
+    // A named mark anchor of one message. Mark plugins resolve the glyph of
+    // their own message once after the atomic insertion and register a live
+    // QTextCursor here; a later receipt/displayed marker patches through that
+    // cursor. This replaces the invisible searchable locator characters that
+    // used to collide between messages in a long chat. Anchors follow edits
+    // and are dropped together with their message context on trim/reset.
+    virtual bool registerMessageMark(QTextDocument *ADocument, quint64 AContextId,
+        const QString &AKey, int APosition) = 0;
+    // Null cursor when the message was trimmed or the key is unknown.
+    virtual QTextCursor messageMark(QTextDocument *ADocument, quint64 AContextId,
+        const QString &AKey) const = 0;
 };
 
-Q_DECLARE_INTERFACE(IMessageDocumentContextManager, "Vacuum.Plugin.IMessageDocumentContextManager/2.0")
+Q_DECLARE_INTERFACE(IMessageDocumentContextManager, "Vacuum.Plugin.IMessageDocumentContextManager/2.1")
 
 #endif // IMESSAGEDOCUMENTCONTEXT_H

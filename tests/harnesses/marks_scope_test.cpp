@@ -91,6 +91,21 @@ public:
 				out.append(qMakePair(b.start.position(),b.end.position()));
 		return out;
 	}
+	bool registerMessageMark(QTextDocument *ADocument, quint64 AContextId,
+		const QString &AKey, int APosition) override
+	{
+		QTextCursor cursor(ADocument);
+		cursor.setPosition(APosition);
+		marks.insert(qMakePair(AContextId,AKey),cursor);
+		return true;
+	}
+	QTextCursor messageMark(QTextDocument *ADocument, quint64 AContextId,
+		const QString &AKey) const override
+	{
+		Q_UNUSED(ADocument);
+		return marks.value(qMakePair(AContextId,AKey));
+	}
+	QHash< QPair<quint64,QString>, QTextCursor> marks;
 };
 
 static int appendMessage(QTextDocument *doc, MockContextManager &mgr,
