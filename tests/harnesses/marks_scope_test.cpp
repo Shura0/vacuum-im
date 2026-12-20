@@ -56,6 +56,12 @@ public:
 		}
 		return -1;
 	}
+	void invalidateMessageContexts(QTextDocument *ADocument) override
+	{
+		for (int i=markers.count()-1; i>=0; i--)
+			if (markers.at(i).cursor.document()==ADocument)
+				markers.removeAt(i);
+	}
 	void resetMessageContexts(QTextDocument *ADocument) override
 	{
 		for (int i=markers.count()-1; i>=0; i--)

@@ -244,6 +244,7 @@ MessageCorrect::MessageCorrect()
 	FDiscovery = NULL;
 	FMessageProcessor = NULL;
 	FMessageWidgets = NULL;
+	FMessageContextManager = NULL;
 	FOptionsManager = NULL;
 	FTokenCounter = 0;
 }
@@ -299,6 +300,7 @@ bool MessageCorrect::initConnections(IPluginManager *APluginManager, int &AInitO
 	if (plugin)
 	{
 		FMessageWidgets = qobject_cast<IMessageWidgets *>(plugin->instance());
+		FMessageContextManager = qobject_cast<IMessageDocumentContextManager *>(plugin->instance());
 	}
 
 	plugin = APluginManager->pluginInterface("IOptionsManager").value(0,NULL);
@@ -1112,7 +1114,11 @@ bool MessageCorrect::patchCorrectedMessage(QTextBrowser *ABrowser, ContentTrace 
 		LOG_INFO(QString("[MessageCorrect] message patched in place, id=%1").arg(AMessageId));
 	}
 
-	// The document was cut and recombined: restore the view position.
+	// The document was cut and recombined: contexts captured before the move
+	// are stale. Drop them so a late receipt/displayed marker cannot patch a
+	// different message through an old boundary.
+	if (FMessageContextManager != NULL)
+		FMessageContextManager->invalidateMessageContexts(document);
 	ABrowser->verticalScrollBar()->setSliderPosition(scrollPosition);
 	return true;
 }

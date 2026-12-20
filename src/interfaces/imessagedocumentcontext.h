@@ -49,8 +49,13 @@ public:
     // document, in document order. Views which copy a selection intersect
     // it with these ranges (see TextManager::getCopyableText).
     virtual QList< QPair<int,int> > messageBodyRanges(QTextDocument *ADocument) const = 0;
+    // messagecorrect moves a rendered block to the place of the message it
+    // corrects. Contexts captured before that move become stale and must be
+    // invalidated, otherwise a late receipt patches a different message.
+    // Only the boundary markers are dropped; body ranges stay for copying.
+    virtual void invalidateMessageContexts(QTextDocument *ADocument) = 0;
 };
 
-Q_DECLARE_INTERFACE(IMessageDocumentContextManager, "Vacuum.Plugin.IMessageDocumentContextManager/2.0")
+Q_DECLARE_INTERFACE(IMessageDocumentContextManager, "Vacuum.Plugin.IMessageDocumentContextManager/2.1")
 
 #endif // IMESSAGEDOCUMENTCONTEXT_H

@@ -102,6 +102,7 @@ public:
 	virtual void removeMessageContextsInRange(QTextDocument *ADocument, int APosition, int ALength);
 	virtual bool registerMessageBody(QTextDocument *ADocument, int AStart, int AEnd);
 	virtual QList< QPair<int,int> > messageBodyRanges(QTextDocument *ADocument) const;
+	virtual void invalidateMessageContexts(QTextDocument *ADocument);
 signals:
 	void addressCreated(IMessageAddress *AAddress);
 	void infoWidgetCreated(IMessageInfoWidget *AInfoWidget);

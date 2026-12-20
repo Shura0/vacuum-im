@@ -12,6 +12,7 @@
 #include <interfaces/istanzaprocessor.h>
 #include <interfaces/iservicediscovery.h>
 #include <interfaces/imessagewidgets.h>
+#include <interfaces/imessagedocumentcontext.h>
 #include <interfaces/ioptionsmanager.h>
 #include <utils/message.h>
 #include <utils/stanza.h>
@@ -122,6 +123,7 @@ private:
 	IMessageProcessor *FMessageProcessor;
 	IMessageWidgets *FMessageWidgets;
 	IOptionsManager *FOptionsManager;
+	IMessageDocumentContextManager *FMessageContextManager;
 private:
 	mutable QSet<QString> FRequestedDisco;
 	// Recent outgoing messages per chat, oldest first.

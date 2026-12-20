@@ -424,6 +424,21 @@ QList< QPair<int,int> > MessageWidgets::messageBodyRanges(QTextDocument *ADocume
 	return ranges;
 }
 
+void MessageWidgets::invalidateMessageContexts(QTextDocument *ADocument)
+{
+	const int index = documentContextIndex(ADocument);
+	if (index < 0)
+		return;
+	// Bump the generation so MessageDocumentContext copies held by the mark
+	// plugins fail isMessageContextValid(). Keep the bodies: copy paths still
+	// need their ranges until the view is re-rendered.
+	DocumentMessageContexts &contexts = FDocumentMessageContexts[index];
+	contexts.markers.clear();
+	++contexts.generation;
+	if (contexts.generation == 0)
+		contexts.generation = 1;
+}
+
 void MessageWidgets::onMessageDocumentDestroyed()
 {
 	QObject *object = sender();
