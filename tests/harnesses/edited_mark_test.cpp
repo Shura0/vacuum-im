@@ -1,7 +1,7 @@
 // Offscreen check of the edited pencil for store-resolved corrections:
 // the store marks the visible row, the style options carry the flag, and
-// messagecorrect contributes a pencil through the marks slot and resolves it
-// to a live document anchor instead of an invisible locator.
+// messagecorrect contributes a pencil through the marks slot and cleans up
+// its temporary locator afterwards.
 #include <QApplication>
 #include <QTextBrowser>
 #include <QTextCursor>
@@ -31,50 +31,6 @@ static void pump()
 	QTimer::singleShot(0,&loop,&QEventLoop::quit);
 	loop.exec();
 }
-
-class AnchorContextManager : public IMessageDocumentContextManager
-{
-public:
-	quint64 nextId = 1;
-	bool beginMessageContext(QTextDocument *ADocument, MessageDocumentContext &AContext) override
-	{
-		QTextCursor marker(ADocument);
-		marker.movePosition(QTextCursor::End);
-		AContext.document = ADocument;
-		AContext.marker = marker;
-		AContext.generation = 1;
-		AContext.id = nextId++;
-		AContext.atStart = marker.position()==0;
-		return true;
-	}
-	bool isMessageContextValid(const MessageDocumentContext &AContext) const override { return AContext.id!=0; }
-	int nextMessagePosition(const MessageDocumentContext &) const override { return -1; }
-	void invalidateMessageMarks(QTextDocument *) override { marks.clear(); }
-	void resetMessageContexts(QTextDocument *) override {}
-	void removeMessageContextsInRange(QTextDocument *, int, int) override {}
-	bool registerMessageBody(QTextDocument *, int, int) override { return true; }
-	QList< QPair<int,int> > messageBodyRanges(QTextDocument *ADocument) const override
-	{
-		QList< QPair<int,int> > out;
-		const int pencil = ADocument->toPlainText().indexOf(QChar(0x270E));
-		if (pencil>0)
-			out.append(qMakePair(0,pencil));
-		return out;
-	}
-	bool registerMessageMark(QTextDocument *ADocument, quint64 AContextId,
-		const QString &AKey, int APosition) override
-	{
-		QTextCursor cursor(ADocument);
-		cursor.setPosition(APosition);
-		marks.insert(qMakePair(AContextId,AKey),cursor);
-		return true;
-	}
-	QTextCursor messageMark(QTextDocument *, quint64 AContextId, const QString &AKey) const override
-	{
-		return marks.value(qMakePair(AContextId,AKey));
-	}
-	QHash< QPair<quint64,QString>, QTextCursor> marks;
-};
 
 int main(int argc, char **argv)
 {
@@ -125,8 +81,6 @@ int main(int argc, char **argv)
 
 	// 3. The marks slot contributes the pencil and the deferred pass cleans up.
 	MessageCorrect correct;
-	AnchorContextManager anchors;
-	correct.FMessageContextManager = &anchors;
 	QTextBrowser browser;
 	QString html = correct.messageStyleContentSlot(MSHO_MESSAGECORRECT,&browser,
 		MSM_CONTENT_SLOT_MARKS,true,options);

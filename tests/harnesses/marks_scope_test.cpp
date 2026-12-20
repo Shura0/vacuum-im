@@ -1,7 +1,7 @@
-// Offscreen check of per-message mark anchors: two messages with the same
-// visible mark glyph must still resolve to independent live anchors. The
-// helpers in utils/messageviewrange.h restrict the lookup to the document
-// region registered for the owning message.
+// Offscreen check of the per-message mark lookup: two messages whose
+// invisible locators collide must still be patched independently. The
+// helper in utils/messageviewrange.h restricts QTextDocument::find() to the
+// region of the document registered for the owning message.
 #include <QCoreApplication>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -56,12 +56,6 @@ public:
 		}
 		return -1;
 	}
-	void invalidateMessageMarks(QTextDocument *ADocument) override
-	{
-		for (auto it=marks.begin(); it!=marks.end(); )
-			if (it.value().document()==ADocument) it=marks.erase(it);
-			else ++it;
-	}
 	void resetMessageContexts(QTextDocument *ADocument) override
 	{
 		for (int i=markers.count()-1; i>=0; i--)
@@ -70,9 +64,6 @@ public:
 		for (int i=bodies.count()-1; i>=0; i--)
 			if (bodies.at(i).start.document()==ADocument)
 				bodies.removeAt(i);
-		for (auto it=marks.begin(); it!=marks.end(); )
-			if (it.value().document()==ADocument) it=marks.erase(it);
-			else ++it;
 	}
 	void removeMessageContextsInRange(QTextDocument *ADocument, int APosition, int ALength) override
 	{
@@ -100,21 +91,6 @@ public:
 				out.append(qMakePair(b.start.position(),b.end.position()));
 		return out;
 	}
-	bool registerMessageMark(QTextDocument *ADocument, quint64 AContextId,
-		const QString &AKey, int APosition) override
-	{
-		QTextCursor cursor(ADocument);
-		cursor.setPosition(APosition);
-		marks.insert(qMakePair(AContextId,AKey),cursor);
-		return true;
-	}
-	QTextCursor messageMark(QTextDocument *ADocument, quint64 AContextId,
-		const QString &AKey) const override
-	{
-		Q_UNUSED(ADocument);
-		return marks.value(qMakePair(AContextId,AKey));
-	}
-	QHash< QPair<quint64,QString>, QTextCursor> marks;
 };
 
 static int appendMessage(QTextDocument *doc, MockContextManager &mgr,
@@ -137,39 +113,41 @@ int main(int argc, char **argv)
 
 	QTextDocument doc;
 	MockContextManager mgr;
-	// The same visible mark glyph for both messages: a document-wide find()
-	// would always land on the first one. The anchor path binds each glyph to
-	// its own message instead.
-	const QString token = QStringLiteral("\u2714");
+	// The same token for both messages: the old whole-document find() would
+	// always land on the first one.
+	const QString token = QString(QChar(0x200B))+QChar(0x200C)+QChar(0x2060)
+		+QChar(0x2061)+QChar(0x2062)+QChar(0x2063);
 
 	MessageDocumentContext first, second;
 	const int firstBodyEnd = appendMessage(&doc,mgr,"first body",token,first);
 	const int secondBodyEnd = appendMessage(&doc,mgr,"second body",token,second);
 
 	CHECK(firstBodyEnd < secondBodyEnd,"two messages appended in order");
-	CHECK(doc.toPlainText().count(token)==2,"mark glyph appears twice in the document");
+	CHECK(doc.toPlainText().count(token)==2,"locator appears twice in the document");
 
-	// Visible glyphs resolve to anchors bound to the owning message only.
-	int firstAnchor = -1, secondAnchor = -1;
-	CHECK(registerMarkAnchor(&doc,&mgr,first,QStringLiteral("receipt"),QStringLiteral("\u2714"),firstAnchor),
-		"first glyph anchor registered");
-	CHECK(registerMarkAnchor(&doc,&mgr,second,QStringLiteral("receipt"),QStringLiteral("\u2714"),secondAnchor),
-		"colliding glyph anchor registered for the second message");
-	CHECK(firstAnchor==firstBodyEnd && secondAnchor==secondBodyEnd,
-		"two anchors with the same glyph stay in their own messages");
-	CHECK(mgr.messageMark(&doc,first.id,QStringLiteral("receipt")).position()==firstBodyEnd,
-		"first anchor cursor follows its message");
-	CHECK(mgr.messageMark(&doc,second.id,QStringLiteral("receipt")).position()==secondBodyEnd,
-		"second anchor cursor follows its message");
+	QTextCursor found;
+	CHECK(findMessageToken(&doc,&mgr,first,token,found),"first message token found");
+	CHECK(found.selectionStart()==firstBodyEnd,"first lookup lands on first message");
 
-	// A context whose message was trimmed away has neither region nor anchor.
+	found = QTextCursor();
+	CHECK(findMessageToken(&doc,&mgr,second,token,found),"second message token found");
+	CHECK(found.selectionStart()==secondBodyEnd,"colliding lookup lands on second message");
+
+	// A context whose message was trimmed away must not match anything.
 	mgr.resetMessageContexts(&doc);
-	int from = -1, to = -1;
-	CHECK(!messageMarksRange(&doc,&mgr,second,from,to),"invalid context has no marks region");
-	CHECK(mgr.messageMark(&doc,second.id,QStringLiteral("receipt")).isNull(),
-		"trimmed message drops its mark anchor");
-	CHECK(!registerMarkAnchor(&doc,&mgr,MessageDocumentContext(),QStringLiteral("receipt"),token,from),
-		"unregistered message gets no anchor");
+	found = QTextCursor();
+	CHECK(!findMessageToken(&doc,&mgr,second,token,found),"invalid context finds no token");
+
+	// A message with no registered context must not trigger a document-wide
+	// search even though the token exists twice in the document.
+	found = QTextCursor();
+	CHECK(!findMessageToken(&doc,&mgr,MessageDocumentContext(),token,found),
+		"unregistered message finds no token");
+
+	// Without a manager the old behaviour is preserved.
+	found = QTextCursor();
+	CHECK(findMessageToken(&doc,NULL,MessageDocumentContext(),token,found),"fallback lookup works");
+	CHECK(found.selectionStart()==firstBodyEnd,"fallback uses whole-document find");
 
 	return failed;
 }

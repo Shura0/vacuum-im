@@ -102,11 +102,6 @@ public:
 	virtual void removeMessageContextsInRange(QTextDocument *ADocument, int APosition, int ALength);
 	virtual bool registerMessageBody(QTextDocument *ADocument, int AStart, int AEnd);
 	virtual QList< QPair<int,int> > messageBodyRanges(QTextDocument *ADocument) const;
-	virtual bool registerMessageMark(QTextDocument *ADocument, quint64 AContextId,
-		const QString &AKey, int APosition);
-	virtual QTextCursor messageMark(QTextDocument *ADocument, quint64 AContextId,
-		const QString &AKey) const;
-	virtual void invalidateMessageMarks(QTextDocument *ADocument);
 signals:
 	void addressCreated(IMessageAddress *AAddress);
 	void infoWidgetCreated(IMessageInfoWidget *AInfoWidget);
@@ -164,19 +159,12 @@ private:
 		QTextCursor start;
 		QTextCursor end;
 	};
-	struct MessageMark
-	{
-		quint64 contextId = 0;
-		QString key;
-		QTextCursor cursor;
-	};
 	struct DocumentMessageContexts
 	{
 		QPointer<QTextDocument> document;
 		quint64 generation = 1;
 		QList<MessageMarker> markers;
 		QList<MessageBody> bodies;
-		QList<MessageMark> marks;
 	};
 	int documentContextIndex(QTextDocument *ADocument) const;
 	int ensureDocumentContexts(QTextDocument *ADocument);

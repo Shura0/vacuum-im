@@ -12,7 +12,6 @@
 #include <interfaces/istanzaprocessor.h>
 #include <interfaces/iservicediscovery.h>
 #include <interfaces/imessagewidgets.h>
-#include <interfaces/imessagedocumentcontext.h>
 #include <interfaces/ioptionsmanager.h>
 #include <utils/message.h>
 #include <utils/stanza.h>
@@ -123,11 +122,8 @@ private:
 	IMessageProcessor *FMessageProcessor;
 	IMessageWidgets *FMessageWidgets;
 	IOptionsManager *FOptionsManager;
-	IMessageDocumentContextManager *FMessageContextManager;
 private:
 	mutable QSet<QString> FRequestedDisco;
-	// One context per rendered message whose edited glyph needs alignment.
-	QHash<QString, MessageDocumentContext> FMarkContexts;
 	// Recent outgoing messages per chat, oldest first.
 	QHash<QString, QList<OutgoingRecord> > FOutgoingRecords;
 	// Chat key -> index in the records list the editor currently shows.

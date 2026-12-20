@@ -349,7 +349,6 @@ void MessageWidgets::resetMessageContexts(QTextDocument *ADocument)
 	DocumentMessageContexts &contexts = FDocumentMessageContexts[index];
 	contexts.markers.clear();
 	contexts.bodies.clear();
-	contexts.marks.clear();
 	++contexts.generation;
 	if (contexts.generation == 0)
 		contexts.generation = 1;
@@ -366,7 +365,6 @@ void MessageWidgets::removeMessageContextsInRange(QTextDocument *ADocument, int 
 
 	const qint64 rangeEnd = qint64(APosition) + ALength;
 	QList<MessageMarker> &markers = FDocumentMessageContexts[index].markers;
-	QSet<quint64> removedIds;
 	for (int i = markers.count() - 1; i >= 0; --i)
 	{
 		const MessageMarker &marker = markers.at(i);
@@ -374,16 +372,8 @@ void MessageWidgets::removeMessageContextsInRange(QTextDocument *ADocument, int 
 		// This method is called before whole messages are removed.
 		const int messageStart = marker.atStart ? 0 : marker.cursor.position() + 1;
 		if (messageStart >= APosition && qint64(messageStart) < rangeEnd)
-		{
-			removedIds.insert(marker.id);
 			markers.removeAt(i);
-		}
 	}
-
-	QList<MessageMark> &marks = FDocumentMessageContexts[index].marks;
-	for (int i = marks.count() - 1; i >= 0; --i)
-		if (removedIds.contains(marks.at(i).contextId))
-			marks.removeAt(i);
 
 	QList<MessageBody> &bodies = FDocumentMessageContexts[index].bodies;
 	for (int i = bodies.count() - 1; i >= 0; --i)
@@ -432,59 +422,6 @@ QList< QPair<int,int> > MessageWidgets::messageBodyRanges(QTextDocument *ADocume
 			ranges.append(qMakePair(start, end));
 	}
 	return ranges;
-}
-
-bool MessageWidgets::registerMessageMark(QTextDocument *ADocument, quint64 AContextId,
-	const QString &AKey, int APosition)
-{
-	const int index = documentContextIndex(ADocument);
-	if (index < 0 || AContextId == 0 || AKey.isEmpty() || APosition < 0
-		|| APosition >= ADocument->characterCount())
-		return false;   // a context captured before an in-place patch can be stale
-
-	QList<MessageMark> &marks = FDocumentMessageContexts[index].marks;
-	for (MessageMark &mark : marks)
-	{
-		if (mark.contextId == AContextId && mark.key == AKey)
-		{
-			mark.cursor.setPosition(APosition);
-			return true;
-		}
-	}
-
-	MessageMark mark;
-	mark.contextId = AContextId;
-	mark.key = AKey;
-	mark.cursor = QTextCursor(ADocument);
-	mark.cursor.setPosition(APosition);
-	marks.append(mark);
-	return true;
-}
-
-QTextCursor MessageWidgets::messageMark(QTextDocument *ADocument, quint64 AContextId,
-	const QString &AKey) const
-{
-	const int index = documentContextIndex(ADocument);
-	if (index < 0)
-		return QTextCursor();
-	for (const MessageMark &mark : FDocumentMessageContexts.at(index).marks)
-		if (mark.contextId == AContextId && mark.key == AKey)
-			return mark.cursor;
-	return QTextCursor();
-}
-
-void MessageWidgets::invalidateMessageMarks(QTextDocument *ADocument)
-{
-	const int index = documentContextIndex(ADocument);
-	if (index < 0)
-		return;
-	// Bump the generation as well: plugins still holding a context captured
-	// before the patch will fail isMessageContextValid() and won't re-register
-	// a mark at a stale position.
-	FDocumentMessageContexts[index].marks.clear();
-	++FDocumentMessageContexts[index].generation;
-	if (FDocumentMessageContexts[index].generation == 0)
-		FDocumentMessageContexts[index].generation = 1;
 }
 
 void MessageWidgets::onMessageDocumentDestroyed()

@@ -76,6 +76,8 @@ protected:
 	bool isChatWindowDisplayed(IMessageChatWindow *AWindow) const;
 	IMessageChatWindow *findChatWindow(QWidget *AStyleWidget) const;
 	void patchDisplayedMarker(QTextBrowser *ABrowser, const QString &AMessageId) const;
+	bool findMarkerToken(QTextBrowser *ABrowser, const QString &AMessageId,
+		const QString &AToken, QTextCursor &AFound) const;
 	static QString chatKey(const Jid &AStreamJid, const Jid &AContactJid);
 protected slots:
 	void onChatWindowCreated(IMessageChatWindow *AWindow);

@@ -194,14 +194,11 @@ Outputs land in `build/plugins/*.so` and `build/` (loader). Plugins install to
   the characters to ranges of `IMessageDocumentContextManager`
   (`registerMessageBody`/`messageBodyRanges`) removing them immediately.
   Copy paths (`TextManager::getCopyableText` with ranges) and the `vimplugin`
-  query the ranges, never scan the text. Delivery receipts, chat markers and
-  the edited pencil likewise resolve their *visible* glyph once inside the
-  message's marks region (`messageviewrange.h`) and keep a live mark anchor
-  (`IMessageDocumentContextManager/2.1` `registerMessageMark`/`messageMark`);
-  a late marker patches through that cursor, never with a document-wide
-  `find()` of a hidden hash token (those collided between messages). Legacy
-  zero-width pins remain in the OMEMO/reaction anchors and messagecorrect's
-  live-patch content tokens — they are covered by both platforms' fonts.
+  query the ranges, never scan the text. Permanent invisible anchors depend
+  on font glyph coverage: the old U+FFF9/U+FFFA bounds painted as glyph boxes
+  on Windows (Segoe UI misses the Specials block). The mark plugins' anchors
+  (U+200B..U+200D, U+2060..U+206F) are tolerated because both platforms'
+  fonts cover them.
 - `IPluginInfo::dependences` are **plugin UUIDs**, not interface UUIDs — e.g. the store provider is `SQLMESSAGESTORE_UUID`, while `IMESSAGESTORE_UUID` is only its interface constant. An unsatisfiable dependency silently skips the plugin at load ("Dependencies not found for plugin"); to use an optional interface, find it with `pluginInterface("I<Name>")` in `initConnections()` and guard the pointer instead of declaring a dependency.
 - Plugin sources are listed explicitly in each plugin's `.cmake`
   (`<name>.cmake`), not globbed — add new files there.

@@ -10,7 +10,6 @@
 #include <utils/action.h>
 #include <utils/logger.h>
 #include <utils/options.h>
-#include <utils/messageviewrange.h>
 #include <QScrollBar>
 #include <QTextBlock>
 #include <QTextBrowser>
@@ -169,6 +168,24 @@ static QString pencilHtml()
 	return QString("<span class=\"%1\">&#9998;</span>").arg(MSMC_MARK_EDITED);
 }
 
+// Invisible locator for the pencil contributed through the marks slot. It is
+// removed by the deferred alignment pass; the extra leading key keeps it
+// distinct from the receipt locators of the same message.
+static QString editedLocator(const QString &AMessageId)
+{
+	quint32 hash = qHash(AMessageId) ^ 0x51656d69;
+	QString locator;
+	static const ushort keys[] = {0x200B,0x200C,0x200D,0x2060,0x2061,0x2062,0x2063};
+	const int keyCount = sizeof(keys)/sizeof(keys[0]);
+	locator += QChar(0x2060);
+	for (int i=0; i<6; i++)
+	{
+		locator += QChar(keys[hash % keyCount]);
+		hash >>= 3;
+	}
+	return locator;
+}
+
 // Appends the note about the edited version: a pencil glyph at the right
 // border of the message line, the same way the receipt and chat marker
 // glyphs of the other plugins are aligned.
@@ -228,7 +245,6 @@ MessageCorrect::MessageCorrect()
 	FMessageProcessor = NULL;
 	FMessageWidgets = NULL;
 	FOptionsManager = NULL;
-	FMessageContextManager = NULL;
 	FTokenCounter = 0;
 }
 
@@ -283,7 +299,6 @@ bool MessageCorrect::initConnections(IPluginManager *APluginManager, int &AInitO
 	if (plugin)
 	{
 		FMessageWidgets = qobject_cast<IMessageWidgets *>(plugin->instance());
-		FMessageContextManager = qobject_cast<IMessageDocumentContextManager *>(plugin->instance());
 	}
 
 	plugin = APluginManager->pluginInterface("IOptionsManager").value(0,NULL);
@@ -780,29 +795,24 @@ QString MessageCorrect::messageStyleContentSlot(int AOrder, QWidget *AWidget, co
 	// and aligned in the same deferred pass the other marks use.
 	if (AOptions.edited && !AOptions.messageId.isEmpty())
 	{
-		html += pencilHtml();
-		if (FMessageContextManager)
-		{
-			MessageDocumentContext context;
-			if (FMessageContextManager->beginMessageContext(browser->document(),context))
-				FMarkContexts.insert(AOptions.messageId,context);
-		}
+		const QString locator = editedLocator(AOptions.messageId);
+		html += pencilHtml() + locator;
 		QPointer<QWidget> widget = AWidget;
-		QString messageId = AOptions.messageId;
-		QTimer::singleShot(0,this,[this,widget,messageId]() {
+		QTimer::singleShot(0,this,[this,widget,locator]() {
 			QTextBrowser *browser = qobject_cast<QTextBrowser *>(widget.data());
-			if (browser==NULL || FMessageContextManager==NULL || !FMarkContexts.contains(messageId))
+			if (browser == NULL)
 				return;
 			QTextDocument *document = browser->document();
-			const MessageDocumentContext context = FMarkContexts.value(messageId);
-			// The visible pencil is resolved inside this one message's marks
-			// region and registered as a live anchor; no hidden token survives.
-			int position = -1;
-			if (!registerMarkAnchor(document,FMessageContextManager,context,
-					QStringLiteral("edited"),QString(QChar(0x270E)),position))
+			QTextCursor found = document->find(locator);
+			if (found.isNull())
 				return;
+			const int glyphPos = found.selectionStart()-1;
+			QTextCursor cleanup(document);
+			cleanup.setPosition(glyphPos+1);
+			cleanup.setPosition(found.selectionEnd(),QTextCursor::KeepAnchor);
+			cleanup.removeSelectedText();     // no invisible marker stays in the document
 			QTextCursor cursor(document);
-			cursor.setPosition(position);
+			cursor.setPosition(glyphPos);
 			placeEditedMark(browser,cursor);
 		});
 	}
@@ -1102,11 +1112,7 @@ bool MessageCorrect::patchCorrectedMessage(QTextBrowser *ABrowser, ContentTrace 
 		LOG_INFO(QString("[MessageCorrect] message patched in place, id=%1").arg(AMessageId));
 	}
 
-	// The document was cut and recombined: mark cursors registered before the
-	// move are stale. Drop them so a late receipt/displayed marker cannot
-	// paint its glyph at the old position (a stray check on a new line).
-	if (FMessageContextManager != NULL)
-		FMessageContextManager->invalidateMessageMarks(document);
+	// The document was cut and recombined: restore the view position.
 	ABrowser->verticalScrollBar()->setSliderPosition(scrollPosition);
 	return true;
 }

@@ -28,10 +28,27 @@
 // <markable/> is acknowledged with a <displayed/> marker as soon as the chat
 // window is actually shown to the user.
 //
-// The visible double-check glyph is inserted through the %contentSlot:marks%
-// slot of an outgoing message and patched through a registered document
-// anchor when the peer confirms it. The marker semantics stay cumulative:
-// everything up to the referenced message becomes displayed, not only it.
+// The state of an outgoing message is bound to the message in the style
+// document with an invisible per-message token (a different zero-width
+// sequence than the one used by the message receipts plugin) which is placed
+// by the message style template through the %contentSlot:marks% slot. Once a
+// chat marker is received all messages up to the referenced one are marked as
+// displayed, so the marker semantics stay cumulative like the spec requires.
+
+// Builds an invisible tag which binds a chat marker to a given stanza id.
+static QString messageMarkerToken(const QString &AMessageId)
+{
+	quint32 hash = qHash(AMessageId);
+	QString token;
+	static const ushort keys[] = {0x2063,0x2062,0x2061,0x2060,0x200D,0x200C,0x200B};
+	const int keyCount = sizeof(keys)/sizeof(keys[0]);
+	for (int i=0; i<6; i++)
+	{
+		token += QChar(keys[hash % keyCount]);
+		hash >>= 3;
+	}
+	return token;
+}
 
 MessageChatMarkers::MessageChatMarkers()
 {
@@ -290,9 +307,7 @@ QString MessageChatMarkers::messageStyleContentSlot(int AOrder, QWidget *AWidget
 		});
 		FPatchedDisplayed.insert(AOptions.messageId);
 	}
-	// No placeholder is inserted: a late displayed marker writes the glyph
-	// directly at the message's marks position through its anchor.
-	return QString();
+	return messageMarkerToken(AOptions.messageId);
 }
 
 bool MessageChatMarkers::isEnabled() const
@@ -524,60 +539,28 @@ QString MessageChatMarkers::chatKey(const Jid &AStreamJid, const Jid &AContactJi
 	return AStreamJid.pBare()+"\n"+AContactJid.pBare();
 }
 
+bool MessageChatMarkers::findMarkerToken(QTextBrowser *ABrowser, const QString &AMessageId,
+	const QString &AToken, QTextCursor &AFound) const
+{
+	if (ABrowser==NULL)
+		return false;
+	return findMessageToken(ABrowser->document(),FMessageContextManager,
+		FMarkContexts.value(AMessageId),AToken,AFound);
+}
+
 void MessageChatMarkers::patchDisplayedMarker(QTextBrowser *ABrowser, const QString &AMessageId) const
 {
-	if (ABrowser==NULL || AMessageId.isEmpty() || FMessageContextManager==NULL)
+	if (ABrowser==NULL || AMessageId.isEmpty())
 		return;
-	QTextDocument *document = ABrowser->document();
-	const MessageDocumentContext context = FMarkContexts.value(AMessageId);
-	int from = -1, to = -1;
-	if (!messageMarksRange(document,FMessageContextManager,context,from,to))
-		return;
-	if (!FMessageContextManager->messageMark(document,context.id,QStringLiteral("displayed")).isNull())
-		return;   // already painted
 
-	// Placed right after the first visible mark of this message (the delivery
-	// check when there is one), so both glyphs read as a "double check" pair.
-	// Only this message's marks region is inspected - no document-wide search
-	// and no invisible locator that could collide with an older message.
-	// A context captured before an in-place correction patch can be stale; if
-	// its region holds no mark at all, do not insert anything - a glyph placed
-	// at a block boundary would appear as a stray check on a separate line.
-	if (from < 0 || to > document->characterCount())
+	// The token is only six zero-width characters: in a long chat it can
+	// collide with an older message, so restrict the search to this one.
+	QTextCursor found;
+	if (!findMarkerToken(ABrowser,AMessageId,messageMarkerToken(AMessageId),found))
 		return;
-	int pos = -1;
-	for (int i=from; i<to; ++i)
-	{
-		const ushort code = document->characterAt(i).unicode();
-		// Never insert into the invisible tokens messagecorrect uses to pin
-		// content: splitting one makes the later in-place patch lose its slot
-		// and leaves the superseded version rendered as a separate message.
-		// A low surrogate is the second half of the previous character and
-		// must never become an insertion point.
-		if (code>=0xDC00 && code<=0xDFFF)
-			continue;
-		const bool hidden = (code>=0x200B && code<=0x200D)
-			|| (code>=0x2060 && code<=0x206F) || code==0xFEFF;
-		if (!hidden && code!=0x0009 && !QChar(code).isSpace())
-		{
-			pos = i+1;
-			// The OMEMO padlock is a surrogate pair: inserting between its
-			// halves creates two orphan surrogates that paint as missing-
-			// glyph diamonds. Move past the whole character.
-			if (code>=0xD800 && code<=0xDBFF && pos<to)
-			{
-				const ushort next = document->characterAt(pos).unicode();
-				if (next>=0xDC00 && next<=0xDFFF)
-					++pos;
-			}
-			break;
-		}
-	}
-	if (pos < 0 || pos >= document->characterCount())
-		return;
-	QTextCursor cursor(document);
-	cursor.setPosition(pos);
-	cursor.insertHtml(QString("<span class=\"%1\">&#10004;</span>").arg(MSMC_MARK_DISPLAYED));
-	FMessageContextManager->registerMessageMark(document,context.id,QStringLiteral("displayed"),pos);
+
+	// Placed right after the delivery check of the receipts plugin so both
+	// marks read as a single "double check" pair.
+	found.insertHtml(QString("<span class=\"%1\">&#10004;</span>").arg(MSMC_MARK_DISPLAYED));
 }
 

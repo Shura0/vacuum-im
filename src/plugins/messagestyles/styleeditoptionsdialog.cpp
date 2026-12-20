@@ -11,7 +11,6 @@
 #include <definitions/messagemarks.h>
 #include <utils/widgetmanager.h>
 #include <utils/message.h>
-#include <utils/messagemarkalign.h>
 #include <utils/options.h>
 #include <utils/logger.h>
 
@@ -276,14 +275,17 @@ bool StyleEditOptionsDialog::eventFilter(QObject *AWatched,QEvent *AEvent)
 
 void StyleEditOptionsDialog::alignMarkGlyphs()
 {
-	// The preview uses the very same alignment as the live chat view; the
-	// geometry used to be duplicated here and drifted whenever the marks
-	// changed.
+	// Couples the marks appended by createViewContent to the right border of
+	// the view, exactly like MessageReceipts::applyReceiptMark does for the
+	// real chat view: a tab character before the glyph and a right tab stop
+	// set on the message block.
 	QTextBrowser *browser = qobject_cast<QTextBrowser *>(FStyleView);
 	QTextDocument *document = browser!=NULL ? browser->document() : NULL;
 	if (document==NULL)
 		return;
 
+	qreal usableWidth = browser->viewport()->width() - 2*document->documentMargin();
+	QFontMetricsF metrics(browser->font());
 	foreach (const QChar &glyph, QList<QChar>()<<QChar(0x2713)<<QChar(0x2714))
 	{
 		QTextCursor cursor(document);
@@ -292,10 +294,49 @@ void StyleEditOptionsDialog::alignMarkGlyphs()
 			cursor = document->find(QString(glyph),cursor);
 			if (cursor.isNull() || cursor.selectionStart()==0)
 				break;
-			const int glyphPos = cursor.selectionStart();
-			alignMarkGlyph(browser,glyphPos,QString(glyph));
-			// Continue after the aligned glyph; a repeated glyph of the other
-			// kind placed right after it is pushed to the border too.
+			int glyphPos = cursor.selectionStart();
+			QTextBlock glyphBlock = document->findBlock(glyphPos);
+			QString blockText = glyphBlock.text();
+			QChar prevChar = blockText.mid(glyphPos-1-glyphBlock.position(),1).at(0);
+			if (blockText.isEmpty())
+				break;
+			if (prevChar!=QChar(0x0009) && prevChar!=QChar(0x2713) && prevChar!=QChar(0x2714))
+			{
+				QTextCursor tabCursor(document);
+				tabCursor.setPosition(glyphPos);
+				tabCursor.insertText(QChar(0x0009));
+			}
+
+			QString glyphText = glyph;
+			qreal markerWidth = metrics.horizontalAdvance(glyphText) + 8;
+			if (usableWidth <= markerWidth)
+				break;
+
+			QTextCursor blockCursor(document);
+			blockCursor.setPosition(glyphPos);
+			QTextBlockFormat blockFormat = blockCursor.block().blockFormat();
+			QList<QTextOption::Tab> tabs = blockFormat.tabPositions();
+			int rightTab = -1;
+			for (int i=0; i<tabs.count(); i++)
+			{
+				if (tabs.at(i).type == QTextOption::RightTab)
+				{
+					rightTab = i;
+					break;
+				}
+			}
+			QTextOption::Tab tab;
+			tab.type = QTextOption::RightTab;
+			tab.position = usableWidth - markerWidth;
+			if (rightTab>=0)
+				tabs[rightTab] = tab;
+			else
+				tabs.append(tab);
+			blockFormat.setTabPositions(tabs);
+			blockCursor.setBlockFormat(blockFormat);
+
+			// Continue the search after the aligned glyph; a repeated glyph of
+			// the other kind placed right after it is pushed to the border too.
 			cursor = QTextCursor(document);
 			cursor.setPosition(glyphPos+1);
 		}
