@@ -1180,6 +1180,34 @@ bool StoreDatabase::setMessageDisplayed(const Jid &AStreamJid, const Jid &AConta
 	return update.exec() && update.numRowsAffected() > 0;
 }
 
+QString StoreDatabase::pendingMarkerId(const Jid &AStreamJid, const Jid &AWith)
+{
+	if (!FReady || !AStreamJid.isValid() || !AWith.isValid())
+		return QString();
+	QSqlQuery query(database());
+	query.prepare("SELECT stanza_id FROM message WHERE account=:account AND contact=:contact"
+		" AND is_note=0 AND hidden=0 AND direction=1 AND displayed_state=:state AND stanza_id<>''"
+		" ORDER BY server_time DESC, id DESC LIMIT 1");
+	query.bindValue(":account",AStreamJid.bare());
+	query.bindValue(":contact",AWith.bare());
+	query.bindValue(":state",IMessageStore::DisplayMarkable);
+	return query.exec() && query.next() ? query.value(0).toString() : QString();
+}
+
+QString StoreDatabase::lastDisplayedStanzaId(const Jid &AStreamJid, const Jid &AWith)
+{
+	if (!FReady || !AStreamJid.isValid() || !AWith.isValid())
+		return QString();
+	QSqlQuery query(database());
+	query.prepare("SELECT server_stanza_id FROM message WHERE account=:account AND contact=:contact"
+		" AND is_note=0 AND hidden=0 AND direction=1 AND displayed_state=:state"
+		" AND server_stanza_id<>'' ORDER BY server_time DESC, id DESC LIMIT 1");
+	query.bindValue(":account",AStreamJid.bare());
+	query.bindValue(":contact",AWith.bare());
+	query.bindValue(":state",IMessageStore::Displayed);
+	return query.exec() && query.next() ? query.value(0).toString() : QString();
+}
+
 IMessageStoreRecord StoreDatabase::findMessageByTime(const Jid &AStreamJid, const Jid &AContactJid, qint64 AServerSeconds)
 {
 	if (!FReady || !AStreamJid.isValid() || !AContactJid.isValid() || AServerSeconds <= 0)

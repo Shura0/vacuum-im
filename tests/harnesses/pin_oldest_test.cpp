@@ -41,6 +41,8 @@ public:
 	bool findMessageByTime(const Jid &, const Jid &, qint64, IMessageStoreRecord &) override { return false; }
 	bool setMessageReceipt(const Jid &, const Jid &, const QString &, int, const QDateTime &) override { return false; }
 	bool setMessageDisplayed(const Jid &, const Jid &, const QString &, int, const QDateTime &) override { return false; }
+	QString pendingMarkerId(const Jid &, const Jid &) override { return QString(); }
+	QString lastDisplayedStanzaId(const Jid &, const Jid &) override { return QString(); }
 	bool isCovered(const Jid &, const Jid &, const QDateTime &AFrom, const QDateTime &) override
 	{ coveredFrom = AFrom; return covered; }
 	QDateTime oldestMessageTime(const Jid &, const Jid &) override { return oldest; }

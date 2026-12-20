@@ -64,6 +64,8 @@ public:
 		const QString &AStanzaId, int AState, const QDateTime &ATime);
 	virtual bool setMessageDisplayed(const Jid &AStreamJid, const Jid &AContactJid,
 		const QString &AStanzaId, int AState, const QDateTime &ATime);
+	virtual QString pendingMarkerId(const Jid &AStreamJid, const Jid &AWith);
+	virtual QString lastDisplayedStanzaId(const Jid &AStreamJid, const Jid &AWith);
 	virtual QList<IMessageStoreRange> loadRanges(const Jid &AStreamJid, const Jid &AWith);
 	virtual bool isCovered(const Jid &AStreamJid, const Jid &AWith,
 		const QDateTime &AFrom, const QDateTime &ATo);

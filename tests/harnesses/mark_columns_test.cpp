@@ -94,6 +94,26 @@ int main(int argc, char **argv)
 		CHECK(db.insertMessage(informed)==-1,"the informed re-delivery is a duplicate");
 		CHECK(byId(db,"two").serverStanzaId==QStringLiteral("sid-by-own-bare"),
 			"the re-delivery's server stanza id upgrades the row");
+
+		// The read watermark: newest incoming markable row awaiting acknowledgement
+		// and newest read row with a server stanza id for XEP-0490.
+		IMessageStoreRecord incoming1 = rec("incoming-1",3000,"in-1");
+		incoming1.directionIn = true;
+		incoming1.displayedState = IMessageStore::DisplayMarkable;
+		incoming1.serverStanzaId = QStringLiteral("sid-in-1");
+		IMessageStoreRecord incoming2 = rec("incoming-2",3001,"in-2");
+		incoming2.directionIn = true;
+		incoming2.displayedState = IMessageStore::DisplayMarkable;
+		incoming2.serverStanzaId = QStringLiteral("sid-in-2");
+		CHECK(db.insertMessage(incoming1)>0 && db.insertMessage(incoming2)>0,"incoming markable rows stored");
+		CHECK(db.pendingMarkerId(kStream,kPeer)==QStringLiteral("incoming-2"),
+			"newest incoming markable row is the pending marker");
+		CHECK(db.lastDisplayedStanzaId(kStream,kPeer).isEmpty(),"no read stanza id before acknowledgement");
+		CHECK(db.setMessageDisplayed(kStream,kPeer,QStringLiteral("incoming-2"),IMessageStore::Displayed,3002),
+			"pending marker acknowledged");
+		CHECK(db.pendingMarkerId(kStream,kPeer).isEmpty(),"no pending marker left in the chat");
+		CHECK(db.lastDisplayedStanzaId(kStream,kPeer)==QStringLiteral("sid-in-2"),
+			"newest read stanza id is published by XEP-0490");
 		db.close();
 	}
 

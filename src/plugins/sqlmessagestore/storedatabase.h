@@ -81,6 +81,8 @@ public:
 		const QString &AStanzaId, int AState, qint64 ATime);
 	bool setMessageDisplayed(const Jid &AStreamJid, const Jid &AContactJid,
 		const QString &AStanzaId, int AState, qint64 ATime);
+	QString pendingMarkerId(const Jid &AStreamJid, const Jid &AWith);
+	QString lastDisplayedStanzaId(const Jid &AStreamJid, const Jid &AWith);
 	QList<IMessageStoreRange> loadRanges(const Jid &AStreamJid, const Jid &AWith);
 	// True when the disjoint ranges of the conversation cover the whole window.
 	bool isCovered(const Jid &AStreamJid, const Jid &AWith,

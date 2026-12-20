@@ -139,6 +139,12 @@ public:
         const QString &AStanzaId, int AState, const QDateTime &ATime) =0;
     virtual bool setMessageDisplayed(const Jid &AStreamJid, const Jid &AContactJid,
         const QString &AStanzaId, int AState, const QDateTime &ATime) =0;
+    // The single read watermark of a conversation. pendingMarkerId is the
+    // newest incoming markable message we have not acknowledged yet (XEP-0333
+    // sends one cumulative <displayed/> for it); lastDisplayedStanzaId is the
+    // XEP-0359 id of the newest message we have read (XEP-0490 publishes it).
+    virtual QString pendingMarkerId(const Jid &AStreamJid, const Jid &AWith) =0;
+    virtual QString lastDisplayedStanzaId(const Jid &AStreamJid, const Jid &AWith) =0;
     // Finds the message of the contact whose server stamp is closest to
     // AServerSeconds within +-3 s (the clock-skew window of the OMEMO archive
     // bridges): the recovery of a copy whose ids were re-assigned by the server.
@@ -174,7 +180,7 @@ protected:
     virtual void readyChanged(bool AReady) =0;
 };
 
-Q_DECLARE_INTERFACE(IMessageStore, "Vacuum.Plugin.IMessageStore/1.8")
+Q_DECLARE_INTERFACE(IMessageStore, "Vacuum.Plugin.IMessageStore/1.9")
 
 Q_DECLARE_METATYPE(IMessageStoreRecord)
 

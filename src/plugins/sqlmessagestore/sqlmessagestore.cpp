@@ -582,6 +582,22 @@ bool SqlMessageStore::setMessageDisplayed(const Jid &AStreamJid, const Jid &ACon
 	return FStore->setMessageDisplayed(AStreamJid,AContactJid,AStanzaId,AState,ATime.toSecsSinceEpoch());
 }
 
+QString SqlMessageStore::pendingMarkerId(const Jid &AStreamJid, const Jid &AWith)
+{
+	if (!FStore->isReady())
+		return QString();
+	waitWrites();
+	return FStore->pendingMarkerId(AStreamJid,AWith);
+}
+
+QString SqlMessageStore::lastDisplayedStanzaId(const Jid &AStreamJid, const Jid &AWith)
+{
+	if (!FStore->isReady())
+		return QString();
+	waitWrites();
+	return FStore->lastDisplayedStanzaId(AStreamJid,AWith);
+}
+
 QList<IMessageStoreRange> SqlMessageStore::loadRanges(const Jid &AStreamJid, const Jid &AWith)
 {
 	// A reader must also see the windows that are still buffered from the
