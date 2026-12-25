@@ -335,33 +335,40 @@ bool StoreDatabase::createSchema()
 	schema.exec("CREATE INDEX IF NOT EXISTS message_server_lookup_idx ON message(account,server_id)");
 	schema.exec("CREATE INDEX IF NOT EXISTS message_payload_lookup_idx ON message(account,payload_key)");
 
-	// Corrections were stored several times: live, MAM replays and successive
-	// edit versions of the same target. First drop archive copies of a body we
-	// already have live; then keep only the newest visible edit per target.
-	schema.exec(
-		"UPDATE message SET hidden=1 WHERE hidden=0 AND replaces_stanza_id<>'' AND source<>0"
-		" AND EXISTS (SELECT 1 FROM message p WHERE p.hidden=0 AND p.account=message.account"
-		"  AND p.contact=message.contact AND p.replaces_stanza_id=message.replaces_stanza_id"
-		"  AND p.body=message.body AND p.source=0)");
-	schema.exec(
-		"UPDATE message SET hidden=1 WHERE hidden=0 AND replaces_stanza_id<>'' AND id NOT IN ("
-		" SELECT MAX(id) FROM message WHERE hidden=0 AND replaces_stanza_id<>''"
-		" GROUP BY account,contact,replaces_stanza_id)");
-	// An archived OMEMO notice stored before the writer refused them: never content.
-	purgeOmemoPlaceholders();
-	// A plain MAM replay stored before this check existed: keep the earliest
-	// copy (the live one) and hide later duplicates with the same content.
-	schema.exec(
-		"UPDATE message SET hidden=1 WHERE hidden=0 AND IFNULL(replaces_stanza_id,'')='' AND body<>''"
-		" AND EXISTS (SELECT 1 FROM message p WHERE p.account=message.account"
-		"  AND p.contact=message.contact AND p.direction=message.direction"
-		"  AND p.body=message.body AND ABS(p.server_time-message.server_time)<=2"
-		"  AND p.hidden=0 AND p.id<message.id)");
-	// ...but a duplicate whose sibling knows the message was OMEMO must yield to it:
-	// the mark of a served row is taken from the row itself, so keeping the
-	// marker-less copy renders an encrypted message as the red open padlock.
-	collapsePlainDuplicates();
-	ensureVisibleCorrections();
+	// One-time data cleanups for databases written by earlier builds; they
+	// scan the whole message table, so never repeat them on every open.
+	if (!storeCleaned())
+	{
+		// Corrections were stored several times: live, MAM replays and successive
+		// edit versions of the same target. First drop archive copies of a body we
+		// already have live; then keep only the newest visible edit per target.
+		schema.exec(
+			"UPDATE message SET hidden=1 WHERE hidden=0 AND replaces_stanza_id<>'' AND source<>0"
+			" AND EXISTS (SELECT 1 FROM message p WHERE p.hidden=0 AND p.account=message.account"
+			"  AND p.contact=message.contact AND p.replaces_stanza_id=message.replaces_stanza_id"
+			"  AND p.body=message.body AND p.source=0)");
+		schema.exec(
+			"UPDATE message SET hidden=1 WHERE hidden=0 AND replaces_stanza_id<>'' AND id NOT IN ("
+			" SELECT MAX(id) FROM message WHERE hidden=0 AND replaces_stanza_id<>''"
+			" GROUP BY account,contact,replaces_stanza_id)");
+		// An archived OMEMO notice stored before the writer refused them: never content.
+		purgeOmemoPlaceholders();
+		// A plain MAM replay stored before this check existed: keep the earliest
+		// copy (the live one) and hide later duplicates with the same content.
+		schema.exec(
+			"UPDATE message SET hidden=1 WHERE hidden=0 AND IFNULL(replaces_stanza_id,'')='' AND body<>''"
+			" AND EXISTS (SELECT 1 FROM message p WHERE p.account=message.account"
+			"  AND p.contact=message.contact AND p.direction=message.direction"
+			"  AND p.body=message.body AND ABS(p.server_time-message.server_time)<=2"
+			"  AND p.hidden=0 AND p.id<message.id)");
+		// ...but a duplicate whose sibling knows the message was OMEMO must yield to it:
+		// the mark of a served row is taken from the row itself, so keeping the
+		// marker-less copy renders an encrypted message as the red open padlock.
+		collapsePlainDuplicates();
+		ensureVisibleCorrections();
+
+		setStoreCleaned();
+	}
 
 	FReady = true;
 	emit readyChanged(true);
@@ -630,6 +637,40 @@ void StoreDatabase::applyMarkInfo(qint64 ARowId, const IMessageStoreRecord &ARec
 	upgrade.bindValue(":id",ARowId);
 	if (!upgrade.exec())
 		LOG_ERROR(QString("Failed to store the marks of a re-delivered message: %1").arg(upgrade.lastError().text()));
+}
+
+bool StoreDatabase::legacyMarksMigrated() const
+{
+	QSqlQuery query(database());
+	if (!query.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS store_meta(key TEXT PRIMARY KEY, value TEXT)")))
+		return false;
+	if (!query.exec(QStringLiteral("SELECT value FROM store_meta WHERE key='legacy_marks_migrated'")))
+		return false;
+	return query.next();
+}
+
+void StoreDatabase::setLegacyMarksMigrated()
+{
+	QSqlQuery query(database());
+	if (!query.exec(QStringLiteral("INSERT OR REPLACE INTO store_meta(key,value) VALUES('legacy_marks_migrated','1')")))
+		LOG_WARNING(QString("Failed to mark legacy marks as migrated: %1").arg(query.lastError().text()));
+}
+
+bool StoreDatabase::storeCleaned() const
+{
+	QSqlQuery query(database());
+	if (!query.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS store_meta(key TEXT PRIMARY KEY, value TEXT)")))
+		return false;
+	if (!query.exec(QStringLiteral("SELECT value FROM store_meta WHERE key='store_cleaned'")))
+		return false;
+	return query.next();
+}
+
+void StoreDatabase::setStoreCleaned()
+{
+	QSqlQuery query(database());
+	if (!query.exec(QStringLiteral("INSERT OR REPLACE INTO store_meta(key,value) VALUES('store_cleaned','1')")))
+		LOG_WARNING(QString("Failed to mark store as cleaned: %1").arg(query.lastError().text()));
 }
 
 bool StoreDatabase::detectFts5()

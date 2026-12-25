@@ -41,8 +41,9 @@ build_and_run() {
 	local s
 	for s in $srcs; do args+=("$s"); done
 	for f in "${mocfiles[@]}"; do args+=("$f"); done
-	args+=(-o "$OUT/$name" -L"$ROOT/build/src/libs" -lvacuumutils
-		-Wl,-rpath,"$ROOT/build/src/libs" $libs)
+	args+=(-o "$OUT/$name" -L"$ROOT/build/src/libs" -L"$ROOT/build/plugins" -lvacuumutils
+		${EXTRA_LIBS:-} -Wl,-rpath,"$ROOT/build/src/libs"
+		-Wl,-rpath,"$ROOT/build/plugins" $libs)
 	g++ "${args[@]}"
 	"$OUT/$name"
 }
@@ -90,8 +91,12 @@ build_and_run omemo_roles "$H/omemo_roles_test.cpp" "" "$ROOT/src/plugins/omemo"
 build_and_run omemo_status "$H/omemo_status_test.cpp" "" "$ROOT/src/plugins/omemo" "Core Xml"
 build_and_run mark_gate "$H/message_mark_gate_test.cpp" "" "$ROOT/src/utils" "Core Xml"
 
-echo "== per-message mark lookup =="
-build_and_run marks_scope "$H/marks_scope_test.cpp" "" "" "Core Gui Xml"
+echo "== per-message view prototype =="
+build_and_run per_message_view "$H/per_message_view_test.cpp" "" "" "Core Gui Widgets Xml"
+VACUUM_SRC="$ROOT" EXTRA_LIBS="-lsimplemessagestyle" build_and_run per_message_render \
+	"$H/per_message_render_test.cpp" "" \
+	"$ROOT/src/plugins/simplemessagestyle" "Core Gui Widgets Xml Network"
+
 
 echo "== edited pencil =="
 build_and_run edited_mark \

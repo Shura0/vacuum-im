@@ -15,13 +15,13 @@
 #include <interfaces/iservicediscovery.h>
 #include <interfaces/ixmppstreammanager.h>
 #include <interfaces/imessagewidgets.h>
-#include <interfaces/imessagedocumentcontext.h>
 #include <utils/message.h>
 #include <utils/stanza.h>
 
 #define MESSAGERECEIPTS_UUID "{A4F4D311-4E5B-4E45-9DD8-9B4B4C81B0F3}"
 
 class QTextBrowser;
+class QWidget;
 
 // Kind of message the plugin acknowledges automatically (XEP-0184 §2.2.2):
 // chat messages with a body and a stanza id, requested by the sender.
@@ -60,22 +60,14 @@ protected:
 	void sendMessageReceipt(const Jid &AStreamJid, const Message &AMessage) const;
 	void showMessageReceipt(const Jid &AStreamJid, const QString &AMessageId, const Jid &AContactJid);
 	bool isSupportedByContact(const Jid &AStreamJid, const Jid &AContactJid) const;
-	void applyReceiptMark(QTextBrowser *ABrowser, const QString &AMessageId, bool ADelivered) const;
-	bool findReceiptToken(QTextBrowser *ABrowser, const QString &AMessageId,
-		const QString &AToken, QTextCursor &AFound) const;
 private:
 	IPluginManager *FPluginManager;
 	IStanzaProcessor *FStanzaProcessor;
 	IServiceDiscovery *FDiscovery;
 	IMessageProcessor *FMessageProcessor;
 	IMessageWidgets *FMessageWidgets;
-	IMessageDocumentContextManager *FMessageContextManager;
 	IMessageStore *FMessageStore;
 private:
-	// The document context of each rendered message whose mark carries a
-	// locator. The cursor follows the message through edits and lets a later
-	// receipt patch search inside this message instead of the whole document.
-	QHash<QString, MessageDocumentContext> FMarkContexts;
 	mutable QSet<QString> FRequestedDisco;
 };
 

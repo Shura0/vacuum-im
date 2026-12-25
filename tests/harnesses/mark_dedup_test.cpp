@@ -129,6 +129,9 @@ int main(int argc, char **argv)
 				QSqlQuery q(db);
 				if (!q.exec("SELECT count(*) FROM pragma_table_info('message')") || !q.next() || q.value(0).toInt() < 20)
 				{ printf("FAIL  store schema not created\n"); return 1; }
+				// Simulate a database written by a build before the one-time
+				// cleanups existed: no store_meta flags yet.
+				q.exec("DROP TABLE IF EXISTS store_meta");
 				// local_time is NOT NULL in the schema: omitting it made every
 				// insert fail silently and turned these checks into no-ops.
 				const char *rows[] = {

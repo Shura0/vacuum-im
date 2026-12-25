@@ -8,6 +8,7 @@
 #include <QDragLeaveEvent>
 #include <interfaces/imessagewidgets.h>
 #include <interfaces/imessageprocessor.h>
+#include <interfaces/imessageliststyle.h>
 #include "ui_viewwidget.h"
 
 class ViewWidget :
@@ -62,6 +63,10 @@ private:
 	IMessageProcessor *FMessageProcessor;
 private:
 	QWidget *FStyleWidget;
+	// Experimental opt-in view: VACUUM_PER_MESSAGE_VIEW=1 selects the
+	// per-message document list when the style implements IMessageListStyle.
+	IMessageListStyle *FListStyle;
+	bool FListMode;
 	IMessageWindow *FWindow;
 	IMessageStyleOptions FStyleOptions;
 	QList<IMessageViewDropHandler *> FActiveDropHandlers;

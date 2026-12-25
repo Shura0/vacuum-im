@@ -10,6 +10,7 @@
 #include <interfaces/imessagedocumentcontext.h>
 #include <utils/textmanager.h>
 #include <utils/pluginhelper.h>
+#include <utils/logger.h>
 
 ViewWidget::ViewWidget(IMessageWidgets *AMessageWidgets, IMessageWindow *AWindow, QWidget *AParent) : QWidget(AParent)
 {
@@ -18,6 +19,8 @@ ViewWidget::ViewWidget(IMessageWidgets *AMessageWidgets, IMessageWindow *AWindow
 
 	FStyleWidget = NULL;
 	FMessageStyle = NULL;
+	FListStyle = NULL;
+	FListMode = false;
 
 	FWindow = AWindow;
 	FMessageWidgets = AMessageWidgets;
@@ -44,8 +47,8 @@ IMessageWindow *ViewWidget::messageWindow() const
 
 void ViewWidget::clearContent()
 {
-	if (FMessageStyle)
-		FMessageStyle->changeOptions(FStyleWidget,FStyleOptions,true);
+	if (FListStyle && FStyleWidget)
+		FListStyle->clearMessageList(FStyleWidget);
 }
 
 QWidget *ViewWidget::styleWidget() const
@@ -84,10 +87,17 @@ void ViewWidget::setMessageStyle(IMessageStyle *AStyle, const IMessageStyleOptio
 
 		IMessageStyle *before = FMessageStyle;
 		FMessageStyle = AStyle;
+		FListStyle = FMessageStyle!=NULL
+			? qobject_cast<IMessageListStyle *>(FMessageStyle->instance()) : NULL;
+		// Only the per-message view is supported; the shared-document
+		// QTextBrowser path was removed together with its mark machinery.
+		FListMode = FListStyle!=NULL;
+		if (FListStyle==NULL)
+			LOG_WARNING("Message style does not implement IMessageListStyle");
 
-		if (FMessageStyle)
+		if (FListStyle)
 		{
-			FStyleWidget = FMessageStyle->createWidget(AOptions,ui.wdtViewer);
+			FStyleWidget = FListStyle->createMessageListWidget(AOptions,ui.wdtViewer);
 			FStyleWidget->setContextMenuPolicy(Qt::CustomContextMenu);
 			ui.wdtViewer->layout()->addWidget(FStyleWidget);
 
@@ -108,7 +118,16 @@ void ViewWidget::setMessageStyle(IMessageStyle *AStyle, const IMessageStyleOptio
 
 bool ViewWidget::appendHtml(const QString &AHtml, const IMessageStyleContentOptions &AOptions)
 {
-	return FMessageStyle!=NULL && !AHtml.isEmpty() ? FMessageStyle->appendContent(FStyleWidget,AHtml,AOptions) : false;
+	if (FMessageStyle==NULL || AHtml.isEmpty())
+		return false;
+	if (FListStyle==NULL || FStyleWidget==NULL)
+		return false;
+	// A live XEP-0308 correction keeps the original row: replacing it in
+	// place preserves position/timestamp and avoids a phantom second row.
+	if (!AOptions.replacesMessageId.isEmpty()
+		&& FListStyle->appendCorrectionToList(FStyleWidget,AOptions.replacesMessageId,AHtml,AOptions))
+		return true;
+	return FListStyle->appendMessageToList(FStyleWidget,AHtml,AOptions);
 }
 
 bool ViewWidget::appendText(const QString &AText, const IMessageStyleContentOptions &AOptions)
@@ -165,20 +184,32 @@ void ViewWidget::contextMenuForView(const QPoint &APosition, Menu *AMenu)
 
 QTextDocumentFragment ViewWidget::selection() const
 {
-	return FMessageStyle!=NULL ? FMessageStyle->selection(FStyleWidget) : QTextDocumentFragment();
+	if (FListStyle==NULL || FStyleWidget==NULL)
+		return QTextDocumentFragment();
+	return FListStyle->messageListSelection(FStyleWidget);
 }
 
 QTextCharFormat ViewWidget::textFormatAt(const QPoint &APosition) const
 {
 	if (FMessageStyle && FStyleWidget)
-		return FMessageStyle->textFormatAt(FStyleWidget,FStyleWidget->mapFromGlobal(mapToGlobal(APosition)));
+	{
+		const QPoint pos = FStyleWidget->mapFromGlobal(mapToGlobal(APosition));
+		if (FListStyle==NULL)
+			return QTextCharFormat();
+		return FListStyle->messageListFormatAt(FStyleWidget,pos);
+	}
 	return QTextCharFormat();
 }
 
 QTextDocumentFragment ViewWidget::textFragmentAt(const QPoint &APosition) const
 {
 	if (FMessageStyle && FStyleWidget)
-		return FMessageStyle->textFragmentAt(FStyleWidget,FStyleWidget->mapFromGlobal(mapToGlobal(APosition)));
+	{
+		const QPoint pos = FStyleWidget->mapFromGlobal(mapToGlobal(APosition));
+		if (FListStyle==NULL)
+			return QTextDocumentFragment();
+		return FListStyle->messageListFragmentAt(FStyleWidget,pos);
+	}
 	return QTextDocumentFragment();
 }
 
@@ -279,7 +310,8 @@ void ViewWidget::onMessageStyleOptionsChanged(QWidget *AWidget, const IMessageSt
 
 void ViewWidget::resetMessageDocumentContexts(QWidget *AStyleWidget)
 {
-	if (!FMessageWidgets || !AStyleWidget)
+	// The per-message view has no shared QTextDocument to reset.
+	if (!FMessageWidgets || !AStyleWidget || FListMode)
 		return;
 
 	QTextBrowser *browser = qobject_cast<QTextBrowser *>(AStyleWidget);

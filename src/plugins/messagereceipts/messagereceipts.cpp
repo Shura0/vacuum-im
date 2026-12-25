@@ -5,7 +5,7 @@
 #include <definitions/messagestylehandlerorders.h>
 #include <definitions/messagemarks.h>
 #include <utils/logger.h>
-#include <utils/messageviewrange.h>
+#include <utils/messageviewdocuments.h>
 #include <utils/messagemarkgate.h>
 #include <utils/options.h>
 #include <QTextBrowser>
@@ -32,38 +32,14 @@
 // style document. The mark is right aligned by a tab stop which is applied by
 // a deferred pass, after the content is inserted into the style document.
 
-// Invisible locator which binds a receipt mark to a given stanza id.
-static QString receiptLocator(const QString &AMessageId)
-{
-	quint32 hash = qHash(AMessageId);
-	QString token;
-	static const ushort keys[] = {0x200B,0x200C,0x200D,0x2060,0x2061,0x2062,0x2063};
-	const int keyCount = sizeof(keys)/sizeof(keys[0]);
-	for (int i=0; i<6; i++)
-	{
-		token += QChar(keys[hash % keyCount]);
-		hash >>= 3;
-	}
-	return token;
-}
-
-// Marker text used both for searching in the document and for the replacement
-// after a receipt arrives. The check mark itself is visible, the locator binds
-// it to the stanza id. Note: Qt normalizes no-break spaces of the html parser
-// to a plain space, so the separator is added by the alignment pass instead.
-static QString receiptToken(const QString &AMessageId, ushort AGlyph=0x2713)
-{
-	QString token;
-	token += QChar(AGlyph);
-	token += receiptLocator(AMessageId);
-	return token;
-}
-
+// The mark is drawn by the style engine from the store-owned receipt state;
+// there is no hidden locator to locate or patch.
 static QString receiptMarkHtml(const QString &AMessageId, bool ADelivered)
 {
+	Q_UNUSED(AMessageId);
 	ushort glyph = ADelivered ? 0x2714 : 0x2713;
 	const char *cssClass = ADelivered ? MSMC_MARK_DELIVERED : MSMC_MARK_PENDING;
-	return QString("<span class=\"%1\">%2</span>").arg(cssClass).arg(QString(QChar(glyph))) + receiptLocator(AMessageId);
+	return QString("<span class=\"%1\">%2</span>").arg(cssClass).arg(QString(QChar(glyph)));
 }
 
 MessageReceipts::MessageReceipts()
@@ -73,7 +49,6 @@ MessageReceipts::MessageReceipts()
 	FDiscovery = NULL;
 	FMessageProcessor = NULL;
 	FMessageWidgets = NULL;
-	FMessageContextManager = NULL;
 	FMessageStore = NULL;
 }
 
@@ -130,7 +105,6 @@ bool MessageReceipts::initConnections(IPluginManager *APluginManager, int &AInit
 	if (plugin)
 	{
 		FMessageWidgets = qobject_cast<IMessageWidgets *>(plugin->instance());
-		FMessageContextManager = qobject_cast<IMessageDocumentContextManager *>(plugin->instance());
 	}
 
 	return FStanzaProcessor!=NULL && FMessageProcessor!=NULL && FMessageWidgets!=NULL;
@@ -263,40 +237,10 @@ void MessageReceipts::showMessageReceipt(const Jid &AStreamJid, const QString &A
 		return;
 	}
 
-	QTextBrowser *browser = qobject_cast<QTextBrowser *>(window->viewWidget()->styleWidget());
-	if (browser == NULL)
-	{
-		// Not a document-based style (e.g. a web view engine): display the
-		// confirmation as a plain status line.
-		IMessageStyleContentOptions options;
-		options.kind = IMessageStyleContentOptions::KindStatus;
-		options.direction = IMessageStyleContentOptions::DirectionOut;
-		options.time = QDateTime::currentDateTime();
-		QString html = QString("<span style=\"color:#1e8e3e;font-weight:bold;\">&#10004;</span>&nbsp;<span>%1</span>")
-			.arg(tr("Delivered").toHtmlEscaped());
-		window->viewWidget()->appendHtml(html,options);
-		return;
-	}
-
-	// Document-based style: patch the marker of the acknowledged message.
-	// Search only inside that message's range: the locator is short enough to
-	// collide with an older message in a long chat.
-	QTextCursor found;
-	if (!findReceiptToken(browser,AMessageId,receiptToken(AMessageId),found))
-	{
-		LOG_STRM_DEBUG(AStreamJid,QString("Message receipt marker not found in style document, id=%1").arg(AMessageId));
-		return;
-	}
-	found.insertHtml(receiptMarkHtml(AMessageId,true));
-}
-
-bool MessageReceipts::findReceiptToken(QTextBrowser *ABrowser, const QString &AMessageId,
-	const QString &AToken, QTextCursor &AFound) const
-{
-	if (ABrowser==NULL)
-		return false;
-	return findMessageToken(ABrowser->document(),FMessageContextManager,
-		FMarkContexts.value(AMessageId),AToken,AFound);
+	IMessageViewDocumentProvider *provider =
+		qobject_cast<IMessageViewDocumentProvider *>(window->viewWidget()->styleWidget());
+	if (provider!=NULL)
+		provider->updateMessageMarks(AMessageId,IMessageStore::ReceiptDelivered,-1);
 }
 
 bool MessageReceipts::messageStyleContentInsert(int AOrder, QWidget *AWidget, const QString &AHtml, QString &AModifiedHtml, const IMessageStyleContentOptions &AOptions)
@@ -316,127 +260,13 @@ QString MessageReceipts::messageStyleContentSlot(int AOrder, QWidget *AWidget, c
 		|| AOptions.messageId.isEmpty())
 		return QString();
 
-	if (qobject_cast<QTextBrowser *>(AWidget) == NULL)
-		return QString();
-
 	if (AOptions.receiptState <= 0)
 		return QString();
 
-	// Register the message boundary before the style engine inserts the
-	// content. The deferred pass and a later receipt then find the locator
-	// inside this message instead of anywhere in the document.
-	if (FMessageContextManager)
-	{
-		QTextBrowser *browser = qobject_cast<QTextBrowser *>(AWidget);
-		MessageDocumentContext context;
-		if (FMessageContextManager->beginMessageContext(browser->document(),context))
-		{
-			context.messageId = AOptions.messageId;
-			for (QHash<QString, MessageDocumentContext>::iterator it=FMarkContexts.begin(); it!=FMarkContexts.end(); )
-			{
-				if (!FMessageContextManager->isMessageContextValid(it.value()) || it.key()==AOptions.messageId)
-					it = FMarkContexts.erase(it);
-				else
-					++it;
-			}
-			while (FMarkContexts.count() >= 2000)
-				FMarkContexts.remove(FMarkContexts.constBegin().key());
-			FMarkContexts.insert(AOptions.messageId,context);
-		}
-	}
-
-	// The mark itself is drawn by the template slot; the tab stop which aligns
-	// it to the right border can only be applied after the html is inserted.
-	QPointer<QWidget> widget = AWidget;
-	QString messageId = AOptions.messageId;
-	bool delivered = AOptions.receiptState==IMessageStore::ReceiptDelivered;
-	QTimer::singleShot(0,this,[this,widget,messageId,delivered]() {
-		QTextBrowser *browser = qobject_cast<QTextBrowser *>(widget.data());
-		if (browser != NULL)
-			applyReceiptMark(browser,messageId,delivered);
-	});
+	const bool delivered = AOptions.receiptState==IMessageStore::ReceiptDelivered;
 	return receiptMarkHtml(AOptions.messageId,delivered);
 }
 
-void MessageReceipts::applyReceiptMark(QTextBrowser *ABrowser, const QString &AMessageId, bool ADelivered) const
-{
-	if (ABrowser==NULL || AMessageId.isEmpty())
-		return;
-
-	QTextDocument *document = ABrowser->document();
-	if (document == NULL)
-		return;
-
-	const QString locator = receiptLocator(AMessageId);
-	QTextCursor loc;
-	if (!findReceiptToken(ABrowser,AMessageId,locator,loc))
-	{
-		LOG_DEBUG(QString("Failed to find receipt mark in style document, id=%1").arg(AMessageId));
-		return;
-	}
-
-	// Restore the saved delivery state: the style slot always renders the
-	// pending mark, the delivered one is applied here.
-	if (ADelivered)
-	{
-		QTextCursor token;
-		if (findReceiptToken(ABrowser,AMessageId,receiptToken(AMessageId),token))
-		{
-			token.insertHtml(receiptMarkHtml(AMessageId,true));
-			if (!findReceiptToken(ABrowser,AMessageId,locator,loc))
-				return;
-		}
-	}
-
-	// The glyph is the character right before the locator.
-	int glyphPos = loc.selectionStart()-1;
-	if (glyphPos < 0)
-		return;
-
-	qreal usableWidth = ABrowser->viewport()->width() - 2*document->documentMargin();
-	QFontMetricsF metrics(ABrowser->font());
-	QTextBlock glyphBlock = document->findBlock(glyphPos);
-	QString glyph = glyphBlock.text().mid(glyphPos-glyphBlock.position(),1);
-	qreal markerWidth = metrics.horizontalAdvance(glyph) + 8;
-
-	// The mark is aligned to the right border of the view by a tab stop: the
-	// tab itself is added here because the html parser drops tab characters.
-	QTextCursor prev(document);
-	prev.setPosition(glyphPos);
-	prev.movePosition(QTextCursor::PreviousCharacter,QTextCursor::KeepAnchor);
-	if (prev.selectedText()!=QChar(0x0009))
-	{
-		QTextCursor tabCursor(document);
-		tabCursor.setPosition(glyphPos);
-		tabCursor.insertText(usableWidth>markerWidth ? QChar(0x0009) : QChar(0x0020));
-	}
-
-	if (usableWidth <= markerWidth)
-		return;
-
-	QTextCursor blockCursor(document);
-	blockCursor.setPosition(glyphPos);
-	QTextBlockFormat blockFormat = blockCursor.block().blockFormat();
-	QList<QTextOption::Tab> tabs = blockFormat.tabPositions();
-	int rightTab = -1;
-	for (int i=0; i<tabs.count(); i++)
-	{
-		if (tabs.at(i).type == QTextOption::RightTab)
-		{
-			rightTab = i;
-			break;
-		}
-	}
-	QTextOption::Tab tab;
-	tab.type = QTextOption::RightTab;
-	tab.position = usableWidth - markerWidth;
-	if (rightTab>=0)
-		tabs[rightTab] = tab;
-	else
-		tabs.append(tab);
-	blockFormat.setTabPositions(tabs);
-	blockCursor.setBlockFormat(blockFormat);
-}
 
 bool MessageReceipts::isSupportedByContact(const Jid &AStreamJid, const Jid &AContactJid) const
 {

@@ -10,6 +10,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QAbstractScrollArea>
+#include <QListView>
 #include <QScrollBar>
 #include <QTextBrowser>
 #include <QTextCursor>
@@ -32,6 +34,8 @@
 #include <utils/action.h>
 #include <utils/logger.h>
 #include <utils/menu.h>
+#include <utils/messageviewdocuments.h>
+#include <utils/messagelistmodel.h>
 
 #define REACTIONS_MAXEMOJISPERSTANZA      16
 #define REACTIONS_MAXEMOJILENGTH          32
@@ -42,25 +46,6 @@
 #define REACTIONS_RECENTCOUNT             8
 #define REACTIONS_PENDINGSENDTIME         120000
 #define REACTIONS_SCHEME                  "vacuum-reaction"
-
-// Invisible anchors bounding the reactions line of one message. The other
-// marks plugins use U+200B..U+200D and U+2060..U+206F for their own tokens, so
-// the reaction tokens carry a fixed two character prefix and are two
-// characters longer than the counter tokens of the message correction plugin.
-static QString reactionAnchorToken(quint64 ASeed)
-{
-	static const ushort keys[] = {0x2060,0x2061,0x2062,0x2063,0x2064,0x2065,0x2066,0x2067,
-		0x2068,0x2069,0x206A,0x206B,0x206C,0x206D,0x206E,0x206F};
-	QString token;
-	token += QChar(0x206F);
-	token += QChar(0x206D);
-	for (int i=0; i<6; i++)
-	{
-		token += QChar(keys[ASeed % 16]);
-		ASeed /= 16;
-	}
-	return token;
-}
 
 // The reactions are a nested table inside the message cell. The anchor token
 // stays in the text block of the message, the table is the frame that starts
@@ -90,7 +75,6 @@ MessageReactions::MessageReactions()
 	FOptionsManager = NULL;
 
 	FStateLoaded = false;
-	FTokenSeed = 0;
 
 	FSaveTimer.setSingleShot(true);
 	connect(&FSaveTimer,&QTimer::timeout,this,[this]() { saveState(); });
@@ -283,28 +267,15 @@ QString MessageReactions::messageStyleContentSlot(int AOrder, QWidget *AWidget, 
 		|| AOptions.messageId.isEmpty())
 		return QString();
 
-	QTextBrowser *browser = qobject_cast<QTextBrowser *>(AWidget);
-	if (browser == NULL)
-		return QString();
-
 	IMessageWindow *window = windowForStyleWidget(AWidget);
 	if (window == NULL)
 		return QString();
 
 	loadState();
-	pruneAnchors();
-
-	// The anchor pins the reactions of this message in the style document: a
-	// later reaction replaces the table which follows it. When there are no
-	// reactions the anchor stays alone in the text and nothing is drawn.
-	ReactionAnchor anchor;
-	anchor.browser = browser;
-	anchor.messageId = AOptions.messageId;
-	anchor.token = newAnchorToken();
-	anchor.outgoing = (AOptions.direction == IMessageStyleContentOptions::DirectionOut);
-	FAnchors.append(anchor);
-
-	return anchor.token + reactionHtml(chatKeyForWindow(window),AOptions.messageId,ownSenderId(window),!anchor.outgoing);
+	// The chips are rendered from the current state; changes redraw the row
+	// through the provider (no invisible anchor token).
+	return reactionHtml(chatKeyForWindow(window),AOptions.messageId,
+		ownSenderId(window),AOptions.direction!=IMessageStyleContentOptions::DirectionOut);
 }
 
 bool MessageReactions::isEnabled() const
@@ -586,78 +557,14 @@ IMessageWindow *MessageReactions::windowForViewWidget(IMessageViewWidget *AWidge
 	return NULL;
 }
 
-QString MessageReactions::newAnchorToken()
+void MessageReactions::refreshOrPatch(IMessageWindow *AWindow, const QString &AMessageId, const QString &)
 {
-	FTokenSeed++;
-	return reactionAnchorToken(FTokenSeed);
-}
-
-void MessageReactions::pruneAnchors()
-{
-	for (int i=FAnchors.count()-1; i>=0; --i)
-		if (FAnchors.at(i).browser.isNull())
-			FAnchors.removeAt(i);
-}
-
-void MessageReactions::patchReactions(QTextBrowser *ABrowser, const QString &AMessageId, const QString &AChatKey, const QString &AOwnSenderId)
-{
-	if (ABrowser==NULL || ABrowser->document()==NULL || AMessageId.isEmpty())
+	if (AWindow==NULL || AWindow->viewWidget()==NULL)
 		return;
-
-	QScrollBar *scrollBar = ABrowser->verticalScrollBar();
-	const bool atBottom = scrollBar->value() >= scrollBar->maximum()-2;
-	const int scrollValue = scrollBar->value();
-	bool changed = false;
-
-	for (int i=FAnchors.count()-1; i>=0; --i)
-	{
-		const ReactionAnchor &anchor = FAnchors.at(i);
-		if (anchor.browser.isNull())
-		{
-			FAnchors.removeAt(i);
-			continue;
-		}
-		if (anchor.browser.data()!=ABrowser || anchor.messageId!=AMessageId)
-			continue;
-
-		const QString html = isEnabled() ? reactionHtml(AChatKey,AMessageId,AOwnSenderId,!anchor.outgoing) : QString();
-		QTextDocument *document = ABrowser->document();
-		QTextCursor found = document->find(anchor.token);
-		if (found.isNull())
-		{
-			// The message was trimmed out of the document or the whole content
-			// was rendered again: the anchor is not usable anymore.
-			FAnchors.removeAt(i);
-			continue;
-		}
-
-		const int position = found.selectionEnd();
-		QTextFrame *frame = reactionFrameAt(document,position);
-		if (frame != NULL)
-		{
-			QTextCursor range(document);
-			range.setPosition(frame->firstPosition());
-			range.setPosition(frame->lastPosition()+1,QTextCursor::KeepAnchor);
-			range.removeSelectedText();
-		}
-		if (!html.isEmpty())
-		{
-			QTextCursor insert(document);
-			insert.setPosition(position);
-			insert.insertHtml(html);
-		}
-		changed = true;
-	}
-
-	if (changed)
-	{
-		// Keep the view where the user left it, unless it was stuck to the
-		// bottom before the line was added or removed.
-		if (atBottom)
-			scrollBar->setValue(scrollBar->maximum());
-		else
-			scrollBar->setValue(scrollValue);
-	}
+	IMessageViewDocumentProvider *provider =
+		qobject_cast<IMessageViewDocumentProvider *>(AWindow->viewWidget()->styleWidget());
+	if (provider!=NULL)
+		provider->refreshMessage(AMessageId);
 }
 
 void MessageReactions::patchChat(const Jid &AStreamJid, const Jid &AContactJid, const QString &AMessageId)
@@ -671,33 +578,14 @@ void MessageReactions::patchChat(const Jid &AStreamJid, const Jid &AContactJid, 
 	{
 		foreach (IMessageChatWindow *window, FMessageWidgets->chatWindows())
 			if (window->viewWidget()!=NULL && chatKeyForWindow(window)==key)
-				patchReactions(qobject_cast<QTextBrowser *>(window->viewWidget()->styleWidget()),AMessageId,key,ownSenderId(window));
+				refreshOrPatch(window,AMessageId,key);
 	}
 
 	if (FMultiUserChats)
 	{
 		foreach (IMultiUserChatWindow *window, FMultiUserChats->multiChatWindows())
 			if (window->viewWidget()!=NULL && chatKeyForWindow(window)==key)
-				patchReactions(qobject_cast<QTextBrowser *>(window->viewWidget()->styleWidget()),AMessageId,key,ownSenderId(window));
-	}
-}
-
-void MessageReactions::refreshOpenWindows()
-{
-	loadState();
-
-	QList< QPair<QTextBrowser *, QString> > targets;
-	foreach (const ReactionAnchor &anchor, FAnchors)
-		if (!anchor.browser.isNull())
-			targets.append(qMakePair(anchor.browser.data(),anchor.messageId));
-
-	for (int i=0; i<targets.count(); i++)
-	{
-		QTextBrowser *browser = targets.at(i).first;
-		const QString messageId = targets.at(i).second;
-		IMessageWindow *window = windowForStyleWidget(browser);
-		patchReactions(browser,messageId,window!=NULL ? chatKeyForWindow(window) : QString(),
-			window!=NULL ? ownSenderId(window) : QString());
+				refreshOrPatch(window,AMessageId,key);
 	}
 }
 
@@ -707,7 +595,6 @@ void MessageReactions::onOptionsChanged(const OptionsNode &ANode)
 		return;
 
 	updateDiscoFeature();
-	refreshOpenWindows();
 }
 
 QStringList MessageReactions::recentReactions() const
@@ -738,44 +625,21 @@ bool MessageReactions::messageAtPosition(IMessageViewWidget *AWidget, const QPoi
 	if (AWidget==NULL || AWidget->instance()==NULL)
 		return false;
 
-	QTextBrowser *browser = qobject_cast<QTextBrowser *>(AWidget->styleWidget());
-	if (browser==NULL || browser->document()==NULL)
+	QWidget *styleWidget = AWidget->styleWidget();
+	const QPoint point = styleWidget!=NULL
+		? styleWidget->mapFromGlobal(AWidget->instance()->mapToGlobal(APosition)) : QPoint();
+
+	QListView *list = qobject_cast<QListView *>(styleWidget);
+	if (list==NULL)
 		return false;
-
-	const QPoint point = browser->mapFromGlobal(AWidget->instance()->mapToGlobal(APosition));
-	const QTextCursor click = browser->cursorForPosition(point);
-	QTextDocument *document = browser->document();
-
-	// The click may land in a nested frame (the reaction chips themselves):
-	// climb to the top level frame of the content, the anchor belongs to it.
-	const QTextFrame *clickFrame = document->frameAt(click.position());
-	while (clickFrame!=NULL && clickFrame->parentFrame()!=NULL && clickFrame->parentFrame()!=document->rootFrame())
-		clickFrame = clickFrame->parentFrame();
-
-	for (int i=0; i<FAnchors.count(); i++)
-	{
-		const ReactionAnchor &anchor = FAnchors.at(i);
-		if (anchor.browser.data() != browser)
-			continue;
-
-		QTextCursor found = document->find(anchor.token);
-		if (found.isNull())
-			continue;
-
-		// The chat style renders every message as a table: the clicked message
-		// is the one whose frame contains the anchor. The plain style has no
-		// tables, there the anchor shares the text block with the message.
-		const QTextFrame *anchorFrame = document->frameAt(found.selectionEnd());
-		while (anchorFrame!=NULL && anchorFrame->parentFrame()!=NULL && anchorFrame->parentFrame()!=document->rootFrame())
-			anchorFrame = anchorFrame->parentFrame();
-		if ((clickFrame!=document->rootFrame() && clickFrame==anchorFrame) || found.block()==click.block())
-		{
-			AMessageId = anchor.messageId;
-			AOutgoing = anchor.outgoing;
-			return true;
-		}
-	}
-	return false;
+	const QModelIndex index = list->indexAt(point);
+	if (!index.isValid())
+		return false;
+	AMessageId = index.data(MessageListModel::IdRole).toString();
+	const IMessageStyleContentOptions options =
+		index.data(MessageListModel::OptionsRole).value<IMessageStyleContentOptions>();
+	AOutgoing = options.direction==IMessageStyleContentOptions::DirectionOut;
+	return !AMessageId.isEmpty();
 }
 
 QString MessageReactions::targetIdForMessage(const QString &AChatKey, const QString &AMessageId) const

@@ -38,6 +38,7 @@
 #include <utils/shortcuts.h>
 #include <utils/options.h>
 #include <utils/logger.h>
+#include <interfaces/imessageviewdocumentprovider.h>
 
 #define HISTORY_MESSAGES          20
 #define HISTORY_TIME_DELTA        5
@@ -1234,7 +1235,9 @@ void ChatMessageHandler::showStyledMessage(IMessageChatWindow *AWindow, const Me
 		message.setBody(tr("[This message is OMEMO encrypted]"));
 
 	WindowStatus &wstatus = FWindowStatus[AWindow];
-	QTextBrowser *browser = qobject_cast<QTextBrowser *>(AWindow->viewWidget()!=NULL ? AWindow->viewWidget()->styleWidget() : NULL);
+	QWidget *styleWidget = AWindow->viewWidget()!=NULL ? AWindow->viewWidget()->styleWidget() : NULL;
+	IMessageViewDocumentProvider *provider = qobject_cast<IMessageViewDocumentProvider *>(styleWidget);
+	QTextBrowser *browser = qobject_cast<QTextBrowser *>(styleWidget);
 	if (browser!=NULL)
 		wstatus.messagePositions.append(qMakePair(message.dateTime(),browser->document()->characterCount()));
 
@@ -1243,6 +1246,8 @@ void ChatMessageHandler::showStyledMessage(IMessageChatWindow *AWindow, const Me
 	// content (e.g. imageviewer replaces image URLs with thumbnails), so text
 	// disappearing from toPlainText() must not produce a second copy.
 	AWindow->viewWidget()->appendMessage(message,options);
+	if (provider!=NULL && !options.messageId.isEmpty())
+		wstatus.rowMessageIds.append(qMakePair(message.dateTime(),options.messageId));
 
 	if (!wstatus.lastMessageTime.isValid() || message.dateTime()>wstatus.lastMessageTime)
 		wstatus.lastMessageTime = message.dateTime();
@@ -1259,6 +1264,25 @@ void ChatMessageHandler::scrollToFirstUnread(IMessageChatWindow *AWindow)
 		return;
 
 	QWidget *styleWidget = AWindow->viewWidget()!=NULL ? AWindow->viewWidget()->styleWidget() : NULL;
+	IMessageViewDocumentProvider *provider = qobject_cast<IMessageViewDocumentProvider *>(styleWidget);
+	if (provider!=NULL)
+	{
+		for (const QPair<QDateTime,QString> &item : wstatus.rowMessageIds)
+		{
+			if (item.first<wstatus.firstUnreadTime)
+				continue;
+			if (provider->scrollToMessage(item.second))
+			{
+				LOG_STRM_INFO(AWindow->streamJid(),QString("Scrolled to first unread row, with=%1, time=%2")
+					.arg(AWindow->contactJid().bare()).arg(item.first.toString(Qt::ISODate)));
+				wstatus.firstUnreadTime = QDateTime();
+				wstatus.rowMessageIds.clear();
+				return;
+			}
+		}
+		return;
+	}
+
 	QTextBrowser *browser = qobject_cast<QTextBrowser *>(styleWidget);
 	if (browser==NULL || wstatus.messagePositions.isEmpty())
 		return;

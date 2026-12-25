@@ -1,11 +1,18 @@
 #include "simplemessagestyle.h"
-#include <utils/qtcompat.h>
+#include "messagelistview.h"
 
 #include <QDir>
 #include <QFile>
 #include <QRegularExpression>
 #include <QDomDocument>
+#include <QHash>
+#include <QImage>
+#include <QUrl>
 #include <QTextBlock>
+#include <QTextBlockFormat>
+#include <QTextCharFormat>
+#include <QTextCursor>
+#include <QTextOption>
 #include <QScrollBar>
 #include <QPointer>
 #include <QAbstractTextDocumentLayout>
@@ -21,6 +28,7 @@
 #include <utils/textmanager.h>
 #include <utils/options.h>
 #include <utils/logger.h>
+#include <utils/qtcompat.h>
 
 #define CONSECUTIVE_TIMEOUT                 2*60
 
@@ -103,6 +111,99 @@ static void splitHtmlBody(const QString &AHtml, QString &APrefix, QString &ABody
 	}
 }
 
+// The whole marks slot is wrapped in an anchor with this href by
+// processContentSlots() in the per-message view. Qt keeps the href in the
+// char format, so the glyph run can be aligned without any text tokens.
+static const char *MarksAnchorHref = "vacuum:marks";
+
+// The right-tab stop is measured from the message cell's left edge, so it
+// needs to stay inside the variant's .xxxmessage padding-left.
+static int messageCellPadding(const QTextDocument *ADocument)
+{
+	static const QRegularExpression rx(
+		QStringLiteral("\\.xxxmessage\\s*\\{[^}]*padding-left\\s*:\\s*(\\d+)\\s*px"),
+		QRegularExpression::DotMatchesEverythingOption);
+	const QRegularExpressionMatch match = rx.match(ADocument->defaultStyleSheet());
+	return match.hasMatch() ? match.captured(1).toInt() : 0;
+}
+
+static void alignRowMarks(QTextDocument *ADocument)
+{
+	if (ADocument==nullptr || ADocument->textWidth()<=0)
+		return;
+
+	struct MarkRange { int start; int end; QTextCharFormat format; };
+	QList<MarkRange> ranges;
+	int firstPos = -1;
+	for (QTextBlock block=ADocument->begin(); block.isValid(); block=block.next())
+	{
+		for (QTextBlock::iterator it=block.begin(); !it.atEnd(); ++it)
+		{
+			const QTextFragment fragment = it.fragment();
+			if (fragment.charFormat().anchorHref()==QLatin1String(MarksAnchorHref))
+			{
+				if (firstPos<0)
+					firstPos = fragment.position();
+				ranges.append({fragment.position(),fragment.position()+fragment.length(),fragment.charFormat()});
+			}
+		}
+	}
+	if (firstPos<0)
+		return;
+
+	// A right-aligned tab before the run keeps the marks on the body line.
+	QTextCursor cursor(ADocument);
+	cursor.setPosition(firstPos);
+	cursor.movePosition(QTextCursor::PreviousCharacter,QTextCursor::KeepAnchor);
+	if (cursor.selectedText()!=QChar(0x0009))
+	{
+		QTextCursor insert(ADocument);
+		insert.setPosition(firstPos);
+		insert.insertText(QString(QChar(0x0009)));
+		for (MarkRange &range : ranges)
+		{
+			range.start++;
+			range.end++;
+		}
+	}
+
+	QTextCursor blockCursor(ADocument);
+	blockCursor.setPosition(firstPos);
+	QTextBlockFormat blockFormat = blockCursor.block().blockFormat();
+	QList<QTextOption::Tab> tabs = blockFormat.tabPositions();
+	QTextOption::Tab tab;
+	tab.type = QTextOption::RightTab;
+	// Qt lays text out in textWidth minus the document margins. With a right
+	// tab the glyph run ENDS at the stop, so reserve the variant's message
+	// cell padding plus a small gap inside the content edge.
+	tab.position = qMax<qreal>(1,ADocument->textWidth()-2*ADocument->documentMargin()
+		-messageCellPadding(ADocument)-6);
+	int rightTab = -1;
+	for (int i=0; i<tabs.count(); i++)
+		if (tabs.at(i).type==QTextOption::RightTab) { rightTab=i; break; }
+	if (rightTab>=0)
+		tabs[rightTab] = tab;
+	else
+		tabs.append(tab);
+	blockFormat.setTabPositions(tabs);
+	blockCursor.setBlockFormat(blockFormat);
+
+	// The href was only a transport for the range; do not leave an anchor.
+	for (const MarkRange &range : ranges)
+	{
+		QTextCharFormat format = range.format;
+		format.setAnchor(false);
+		format.setAnchorHref(QString());
+		// The <a> wrapper also gives Qt's default link underline; the marks
+		// are not links, so drop it along with the anchor.
+		format.setFontUnderline(false);
+		QTextCursor clear(ADocument);
+		clear.setPosition(range.start);
+		clear.setPosition(range.end,QTextCursor::KeepAnchor);
+		clear.setCharFormat(format);
+	}
+}
+
 QString SimpleMessageStyle::FSharedPath = QString();
 
 SimpleMessageStyle::SimpleMessageStyle(const QString &AStylePath, QNetworkAccessManager *ANetworkAccessManager, QObject *AParent) : QObject(AParent)
@@ -163,7 +264,11 @@ QString SimpleMessageStyle::styleId() const
 
 QList<QWidget *> SimpleMessageStyle::styleWidgets() const
 {
-	return FWidgetStatus.keys();
+	QList<QWidget *> widgets = FWidgetStatus.keys();
+	for (const QPointer<MessageListView> &view : FListWidgets)
+		if (!view.isNull())
+			widgets.append(view.data());
+	return widgets;
 }
 
 QWidget *SimpleMessageStyle::createWidget(const IMessageStyleOptions &AOptions, QWidget *AParent)
@@ -223,6 +328,16 @@ QTextDocumentFragment SimpleMessageStyle::textFragmentAt(QWidget *AWidget, const
 
 bool SimpleMessageStyle::changeOptions(QWidget *AWidget, const IMessageStyleOptions &AOptions, bool AClear)
 {
+	if (MessageListView *list = qobject_cast<MessageListView *>(AWidget))
+	{
+		if (AOptions.styleId!=styleId())
+			return false;
+		if (AClear)
+			list->clearMessages();
+		list->setStyleOptions(AOptions);
+		emit optionsChanged(list,AOptions,AClear);
+		return true;
+	}
 	StyleViewer *view = qobject_cast<StyleViewer *>(AWidget);
 	if (view && AOptions.styleId==styleId())
 	{
@@ -522,9 +637,223 @@ void SimpleMessageStyle::fillStyleKeywords(QString &AHtml, const IMessageStyleOp
 
 void SimpleMessageStyle::setVariant(StyleViewer *AView, const QString &AVariant)
 {
+	AView->document()->setDefaultStyleSheet(variantStyleSheet(AVariant));
+}
+
+QString SimpleMessageStyle::variantStyleSheet(const QString &AVariant) const
+{
 	QString variantName = !FVariants.contains(AVariant) ? FInfo.value(MSIV_DEFAULT_VARIANT,"main").toString() : AVariant;
 	QString variantFile = QString("Variants/%1.css").arg(variantName);
-	AView->document()->setDefaultStyleSheet(loadFileData(FStylePath+"/"+variantFile,QString()));
+	return loadFileData(FStylePath+"/"+variantFile,QString());
+}
+
+QTextDocument *SimpleMessageStyle::renderMessageDocument(const QString &AHtml,
+	const IMessageStyleContentOptions &AOptions,
+	const QMap<QString, QVariant> &AStyleOptions,
+	const IMessageStyleContentOptions *APrevious,
+	QWidget *AHost, int AWidth,
+	int *ABodyStart, int *ABodyEnd)
+{
+	// The same template/CSS machinery as appendContent(), but the result is a
+	// standalone document owned by one chat row instead of a fragment of the
+	// shared view. No body-bound markers are needed: the row is the identity,
+	// and copy ranges will be taken from the row (step 4 of the plan).
+	QTextDocument *document = new QTextDocument;
+	// QTextBrowser loads file:// images through its own resource provider;
+	// a standalone document painted by the delegate has none, so provide
+	// local image resources (cached previews) explicitly.
+	document->setResourceProvider([](const QUrl &AUrl) -> QVariant {
+		if (!AUrl.isLocalFile())
+			return QVariant();
+		static QHash<QString, QImage> images;
+		const QString path = AUrl.toLocalFile();
+		auto it = images.constFind(path);
+		if (it != images.constEnd())
+			return QVariant(it.value());
+		const QImage image(path);
+		if (image.isNull())
+			return QVariant();
+		if (images.size() > 256)
+			images.clear();
+		images.insert(path,image);
+		return QVariant(image);
+	});
+	document->setDefaultStyleSheet(variantStyleSheet(AStyleOptions.value(MSO_VARIANT).toString()));
+	QFont font = document->defaultFont();
+	const int fontSize = AStyleOptions.value(MSO_FONT_SIZE).toInt();
+	const QString fontFamily = AStyleOptions.value(MSO_FONT_FAMILY).toString();
+	if (fontSize>0)
+		font.setPointSize(fontSize);
+	if (!fontFamily.isEmpty())
+		font.setFamily(fontFamily);
+	document->setDefaultFont(font);
+	if (AWidth>0)
+		// textWidth is the full layout width; Qt subtracts documentMargin on
+		// both sides when it lays out the content (same as the classic view).
+		document->setTextWidth(qMax<qreal>(1,AWidth));
+
+	WidgetStatus wstatus;
+	wstatus.lastKind = APrevious!=nullptr ? APrevious->kind : -1;
+	wstatus.lastId = APrevious!=nullptr ? APrevious->senderId : QString();
+	wstatus.lastTime = APrevious!=nullptr ? APrevious->time : QDateTime();
+	wstatus.options = AStyleOptions;
+	wstatus.contentStartPosition = 0;
+
+	QString content = makeContentTemplate(AOptions,wstatus);
+	fillContentKeywords(content,AOptions,wstatus);
+	QString messageHtml = prepareMessage(AHtml,AOptions);
+	messageHtml = processStyleContent(AHost,messageHtml,AOptions);
+	const QString marksHtml = processContentSlots(AHost,content,AOptions);
+	// Bound the copyable body with transient characters only while inserting:
+	// they are resolved to a range and removed right away, so nothing
+	// invisible is left in the document.
+	const bool boundBody = ABodyStart!=nullptr && ABodyEnd!=nullptr;
+	const QString startMark = QString(SMS_MESSAGE_BODY_START);
+	const QString endMark = QString(SMS_MESSAGE_BODY_END);
+	if (boundBody)
+		messageHtml = startMark+messageHtml+endMark;
+	messageHtml += marksHtml;
+	content.replace(MessagePlaceholder,messageHtml);
+
+	QTextCursor cursor(document);
+	const int fromPos = cursor.position();
+	cursor.insertHtml(content);
+	const int toPos = cursor.position();
+	if (boundBody)
+	{
+		QTextCursor startFound = document->find(startMark,fromPos);
+		if (!startFound.isNull() && startFound.selectionStart()<toPos)
+		{
+			const int start = startFound.selectionStart();
+			int end = -1;
+			QTextCursor endFound = document->find(endMark,start+1);
+			while (!endFound.isNull() && endFound.selectionStart()<toPos)
+			{
+				end = endFound.selectionStart();
+				endFound = document->find(endMark,endFound.selectionEnd());
+			}
+			if (end>start)
+			{
+				QTextCursor edit(document);
+				edit.setPosition(end);
+				edit.setPosition(end+1,QTextCursor::KeepAnchor);
+				edit.removeSelectedText();
+				edit.setPosition(start);
+				edit.setPosition(start+1,QTextCursor::KeepAnchor);
+				edit.removeSelectedText();
+				*ABodyStart = start;
+				*ABodyEnd = end-1;
+			}
+		}
+	}
+	alignRowMarks(document);
+	return document;
+}
+
+QWidget *SimpleMessageStyle::createMessageListWidget(const IMessageStyleOptions &AOptions, QWidget *AParent)
+{
+	MessageListView *view = new MessageListView(this,AOptions,AParent);
+	FListWidgets.append(view);
+	connect(view,&MessageListView::messageUrlClicked,this,
+		[this,view](const QUrl &AUrl) { emit urlClicked(view,AUrl); });
+	connect(view,&QObject::destroyed,this,[this,view]() { FListWidgets.removeAll(view); });
+	return view;
+}
+
+bool SimpleMessageStyle::appendMessageToList(QWidget *AWidget, const QString &AHtml,
+	const IMessageStyleContentOptions &AOptions)
+{
+	MessageListView *view = qobject_cast<MessageListView *>(AWidget);
+	if (view==nullptr || AHtml.isEmpty())
+		return false;
+	view->appendMessage(AHtml,AOptions);
+	// Keep the contentAppended contract: feature plugins observe new content
+	// through it (currently they mostly need a QTextBrowser and skip the
+	// per-message view, which is expected in this experimental step).
+	emit contentAppended(AWidget,AHtml,AOptions);
+	return true;
+}
+
+bool SimpleMessageStyle::appendCorrectionToList(QWidget *AWidget, const QString &AReplaceId,
+	const QString &AHtml, const IMessageStyleContentOptions &AOptions)
+{
+	MessageListView *view = qobject_cast<MessageListView *>(AWidget);
+	if (view==nullptr || AReplaceId.isEmpty() || AHtml.isEmpty())
+		return false;
+	if (!view->replaceMessage(AReplaceId,AHtml,AOptions))
+		return false;
+	emit contentAppended(AWidget,AHtml,AOptions);
+	return true;
+}
+
+void SimpleMessageStyle::clearMessageList(QWidget *AWidget)
+{
+	MessageListView *view = qobject_cast<MessageListView *>(AWidget);
+	if (view!=nullptr)
+		view->clearMessages();
+}
+
+QTextDocumentFragment SimpleMessageStyle::messageListSelection(QWidget *AWidget) const
+{
+	MessageListView *view = qobject_cast<MessageListView *>(AWidget);
+	if (view==nullptr || view->selectionModel()==nullptr)
+		return QTextDocumentFragment();
+
+	// Character-level mouse selection inside the row documents is preferred;
+	// otherwise fall back to the raw bodies of whole selected rows.
+	const QString selected = view->selectedText();
+	if (!selected.isEmpty())
+		return QTextDocumentFragment::fromPlainText(selected);
+
+	QString html;
+	const QModelIndexList rows = view->selectionModel()->selectedRows();
+	for (const QModelIndex &index : rows)
+		html += index.data(MessageListModel::HtmlRole).toString();
+	return QTextDocumentFragment::fromHtml(html);
+}
+
+QTextCharFormat SimpleMessageStyle::messageListFormatAt(QWidget *AWidget, const QPoint &APosition) const
+{
+	MessageListView *view = qobject_cast<MessageListView *>(AWidget);
+	if (view==nullptr)
+		return QTextCharFormat();
+	int row = -1, pos = 0;
+	if (!view->documentPositionAt(APosition,row,pos))
+		return QTextCharFormat();
+	QTextDocument *doc = view->documentForMessage(
+		view->messageModel()->index(row,0).data(MessageListModel::IdRole).toString());
+	if (doc==nullptr)
+		return QTextCharFormat();
+	QTextCursor cursor(doc);
+	cursor.setPosition(qMin(pos,qMax(0,doc->characterCount()-1)));
+	return cursor.charFormat();
+}
+
+QTextDocumentFragment SimpleMessageStyle::messageListFragmentAt(QWidget *AWidget, const QPoint &APosition) const
+{
+	MessageListView *view = qobject_cast<MessageListView *>(AWidget);
+	if (view==nullptr)
+		return QTextDocumentFragment();
+	int row = -1, pos = 0;
+	if (!view->documentPositionAt(APosition,row,pos))
+		return QTextDocumentFragment();
+	QTextDocument *doc = view->documentForMessage(
+		view->messageModel()->index(row,0).data(MessageListModel::IdRole).toString());
+	if (doc==nullptr)
+		return QTextDocumentFragment();
+	QTextCursor cursor(doc);
+	cursor.setPosition(qMin(pos,qMax(0,doc->characterCount()-1)));
+	for (QTextBlock::iterator it=cursor.block().begin(); !it.atEnd(); ++it)
+	{
+		const QTextFragment fragment = it.fragment();
+		if (fragment.contains(cursor.position()))
+		{
+			cursor.setPosition(fragment.position());
+			cursor.setPosition(fragment.position()+fragment.length(),QTextCursor::KeepAnchor);
+			return cursor.selection();
+		}
+	}
+	return QTextDocumentFragment();
 }
 
 bool SimpleMessageStyle::isConsecutive(const IMessageStyleContentOptions &AOptions, const WidgetStatus &AStatus) const
@@ -732,10 +1061,17 @@ QString SimpleMessageStyle::processContentSlots(QWidget *AWidget, QString &AHtml
 				parts.append(part);
 		}
 
+		QString joined = parts.join(QString());
+		// In the per-message view the glyphs carry no text locators: wrap the
+		// whole run in an href so the renderer can find and align it.
+		if (slotName==MSM_CONTENT_SLOT_MARKS && !joined.isEmpty()
+			&& qobject_cast<IMessageViewDocumentProvider *>(AWidget)!=nullptr)
+			joined = QStringLiteral("<a href=\"vacuum:marks\">")+joined+QStringLiteral("</a>");
+
 		if (inTemplate)
-			AHtml.replace(placeholder, parts.join(QString()));
+			AHtml.replace(placeholder,joined);
 		else if (slotName == MSM_CONTENT_SLOT_MARKS)
-			bodyTail = parts.join(QString());
+			bodyTail = joined;
 	}
 
 	// Never leak a placeholder of an unknown slot into the document.

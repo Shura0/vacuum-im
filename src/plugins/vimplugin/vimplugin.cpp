@@ -4,12 +4,17 @@
 #include "vimhelpdialog.h"
 
 #include <QApplication>
+#include <QListView>
+#include <QAbstractItemView>
 #include <QClipboard>
 #include <QMimeData>
 #include <QScrollBar>
 #include <QKeyEvent>
+#include <QSignalBlocker>
+#include <QAbstractTextDocumentLayout>
 #include <QTextBlock>
 #include <QTextBlockFormat>
+#include <QTextLayout>
 #include <QTextBrowser>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -24,6 +29,32 @@
 #include <definitions/recentitemtypes.h>
 #include <definitions/shortcuts.h>
 #include <interfaces/imessagedocumentcontext.h>
+#include <interfaces/imessageviewdocumentprovider.h>
+#include <utils/messagelistmodel.h>
+
+static MessageListModel *vimListModel(QListView *AList)
+{
+	return AList!=NULL ? qobject_cast<MessageListModel *>(AList->model()) : NULL;
+}
+
+// A per-row document starts with an empty block before the style's table.
+// Vim cursor/selection positions must stay on real content characters,
+// otherwise a motion starting at 0 lags the painted text by one character.
+static int listContentPos(QTextDocument *ADoc, bool AFirst)
+{
+	if (ADoc==NULL)
+		return 0;
+	int result = AFirst ? -1 : 0;
+	for (QTextBlock block=ADoc->begin(); block.isValid(); block=block.next())
+	{
+		if (block.text().isEmpty())
+			continue;
+		if (AFirst)
+			return block.position();
+		result = block.position()+block.length()-1;
+	}
+	return AFirst ? qMax(0,ADoc->begin().position()) : result;
+}
 #include <utils/logger.h>
 #include <utils/options.h>
 #include <utils/jid.h>
@@ -759,6 +790,21 @@ static QTextCursor visibleCharacterCursor(QTextCursor ACursor, const QList<QPair
 
 void VimPlugin::placeCursorAtLastMessage(IMessageWindow *AWindow)
 {
+	QListView *list = chatList(AWindow);
+	if (list!=NULL)
+	{
+		MessageListModel *model = vimListModel(list);
+		if (model!=NULL && model->rowCount()>0 && FMode==VisualMode)
+		{
+			FListRow = model->rowCount()-1;
+			FListPos = 0;
+			FListDocPos = listContentPos(listDocument(FListRow),true);
+			FListAnchorRow = FListRow;
+			FListAnchorPos = 0;
+			FListAnchorDocPos = FListDocPos;
+		}
+		return;
+	}
 	QTextBrowser *viewer = chatViewer(AWindow);
 	// NORMAL shows no cursor at all, and a new message must never yank the
 	// reader who scrolled up: anchor only in VISUAL and only while the view
@@ -813,11 +859,396 @@ IMessageWindow *VimPlugin::activeChatWindow() const
 	return NULL;
 }
 
+
 QTextBrowser *VimPlugin::chatViewer(IMessageWindow *AWindow) const
 {
 	if (AWindow==NULL || AWindow->viewWidget()==NULL)
 		return NULL;
 	return qobject_cast<QTextBrowser *>(AWindow->viewWidget()->styleWidget());
+}
+
+QListView *VimPlugin::chatList(IMessageWindow *AWindow) const
+{
+	if (AWindow==NULL || AWindow->viewWidget()==NULL)
+		return NULL;
+	QWidget *styleWidget = AWindow->viewWidget()->styleWidget();
+	if (qobject_cast<IMessageViewDocumentProvider *>(styleWidget)==NULL)
+		return NULL;
+	return qobject_cast<QListView *>(styleWidget);
+}
+
+void VimPlugin::listSetCursor(int ARow, int APos)
+{
+	FListRow = qMax(0,ARow);
+	FListPos = qMax(0,APos);
+	if (FListVisual)
+	{
+		FListAnchorRow = qMax(0,ARow);
+		FListAnchorPos = qMax(0,APos);
+	}
+}
+
+void VimPlugin::listVisualRange(int &ARowA, int &APosA, int &ARowB, int &APosB) const
+{
+	ARowA = FListAnchorRow;
+	APosA = FListAnchorDocPos;
+	ARowB = FListRow;
+	APosB = FListDocPos;
+	if (FVisualLine)
+		return;
+	// In charwise VISUAL the block cursor sits ON the last selected
+	// character, so the range end must include that character (otherwise
+	// painted selection and yank are one character short).
+	const bool forward = ARowA<ARowB || (ARowA==ARowB && APosA<=APosB);
+	if (forward)
+		++APosB;
+	else
+		++APosA;
+}
+
+void VimPlugin::listUpdateCursor()
+{
+	QWidget *styleWidget = NULL;
+	IMessageWindow *window = contextWindow(QApplication::focusWidget());
+	if (window!=NULL && window->viewWidget()!=NULL)
+		styleWidget = window->viewWidget()->styleWidget();
+	if (styleWidget==NULL)
+		return;
+	const bool visible = FMode==CaretMode || FMode==VisualMode;
+	QMetaObject::invokeMethod(styleWidget,"setVimCursor",Qt::DirectConnection,
+		Q_ARG(int,FListRow),Q_ARG(int,FListDocPos),Q_ARG(bool,visible));
+	int selRowA = FListAnchorRow, selPosA = FListAnchorDocPos;
+	int selRowB = FListRow, selPosB = FListDocPos;
+	listVisualRange(selRowA,selPosA,selRowB,selPosB);
+	QMetaObject::invokeMethod(styleWidget,"setVimSelection",Qt::DirectConnection,
+		Q_ARG(int,selRowA),Q_ARG(int,selPosA),
+		Q_ARG(int,selRowB),Q_ARG(int,selPosB),Q_ARG(bool,FListVisual && FMode==VisualMode));
+	QMetaObject::invokeMethod(styleWidget,"setVimVisualLine",Qt::DirectConnection,
+		Q_ARG(bool,FVisualLine));
+	QMetaObject::invokeMethod(styleWidget,"setVimSearchMatch",Qt::DirectConnection,
+		Q_ARG(int,FListSearchRow),Q_ARG(int,FListSearchPos),Q_ARG(int,FListSearchLen));
+}
+
+void VimPlugin::listSyncToView(QListView *AList)
+{
+	MessageListModel *model = vimListModel(AList);
+	if (model==NULL || model->rowCount()==0)
+		return;
+	QModelIndex index = AList->indexAt(QPoint(AList->viewport()->width()/2,4));
+	if (!index.isValid())
+		index = AList->indexAt(AList->viewport()->rect().center());
+	if (!index.isValid())
+		index = model->index(model->rowCount()-1,0);
+	FListRow = index.row();
+	FListDocPos = listContentPos(listDocument(FListRow),true);
+	FListPos = 0;
+	FListAnchorRow = FListRow;
+	FListAnchorPos = 0;
+	FListAnchorDocPos = FListDocPos;
+}
+
+void VimPlugin::listEnsureVisible(QListView *AList, int ARow)
+{
+	MessageListModel *model = vimListModel(AList);
+	if (model==NULL || ARow<0 || ARow>=model->rowCount())
+		return;
+	const QModelIndex index = model->index(ARow,0);
+	// Do not touch the current index here: QAbstractItemView::setCurrentIndex
+	// resets the selection, which would undo a VISUAL range applied by the
+	// action. applySelection() has already made this row current.
+	AList->scrollTo(index,QAbstractItemView::EnsureVisible);
+}
+
+QTextDocument *VimPlugin::listDocument(int ARow) const
+{
+	IMessageWindow *window = contextWindow(QApplication::focusWidget());
+	QWidget *styleWidget = window!=NULL && window->viewWidget()!=NULL
+		? window->viewWidget()->styleWidget() : NULL;
+	IMessageViewDocumentProvider *provider =
+		qobject_cast<IMessageViewDocumentProvider *>(styleWidget);
+	MessageListModel *model = vimListModel(qobject_cast<QListView *>(styleWidget));
+	if (provider==NULL || model==NULL || ARow<0 || ARow>=model->rowCount())
+		return NULL;
+	return provider->documentForMessage(model->index(ARow,0).data(MessageListModel::IdRole).toString());
+}
+
+void VimPlugin::listMoveLines(int ASteps, bool ADown, bool AExtend)
+{
+	MessageListModel *model = vimListModel(chatList(contextWindow(QApplication::focusWidget())));
+	if (model==NULL || model->rowCount()==0)
+		return;
+
+	if (!AExtend)
+	{
+		FListAnchorRow = FListRow;
+		FListAnchorPos = FListPos;
+		FListAnchorDocPos = FListDocPos;
+	}
+
+	int row = qBound(0,FListRow,model->rowCount()-1);
+	QTextDocument *doc = listDocument(row);
+	if (doc==NULL)
+		return;
+	QTextCursor cursor(doc);
+	cursor.setPosition(qBound(listContentPos(doc,true),FListDocPos,listContentPos(doc,false)));
+
+	const int minPos = listContentPos(doc,true);
+	const int maxPos = listContentPos(doc,false);
+	for (int step=0; step<ASteps; step++)
+	{
+		QTextCursor next = cursor;
+		if (next.movePosition(ADown ? QTextCursor::Down : QTextCursor::Up)
+			&& next.position()>=minPos && next.position()<=maxPos)
+		{
+			cursor = next;
+			continue;
+		}
+		// At the visual top/bottom of this row's document: step into the
+		// neighbouring message and continue from its first/last visual line.
+		const int nextRow = row+(ADown ? 1 : -1);
+		if (nextRow<0 || nextRow>=model->rowCount())
+			break;
+		row = nextRow;
+		doc = listDocument(row);
+		if (doc==NULL)
+			break;
+		cursor = QTextCursor(doc);
+		cursor.setPosition(listContentPos(doc,ADown));
+	}
+
+	FListRow = row;
+	FListDocPos = cursor.position();
+	FListPos = qMin(FListPos,listTextLength(FListRow));
+	IMessageWindow *window = contextWindow(QApplication::focusWidget());
+	updateCursor(window);
+
+	// Keep the cursor's visual line in view by adjusting the scrollbar in
+	// pixels: QListView::scrollTo() would jump a whole message row at once.
+	QListView *list = chatList(window);
+	if (list==NULL)
+		return;
+	QTextLayout *layout = cursor.block().layout();
+	if (layout==NULL)
+		return;
+	QTextLine line = layout->lineForTextPosition(cursor.positionInBlock());
+	if (!line.isValid())
+		return;
+	const qreal docY = doc->documentLayout()->blockBoundingRect(cursor.block()).top()+line.y();
+	const int cursorY = list->visualRect(model->index(FListRow,0)).top()+qRound(docY);
+	const QRect vp = list->viewport()->rect();
+	QScrollBar *scroll = list->verticalScrollBar();
+	if (scroll!=NULL)
+	{
+		const int margin = QFontMetrics(list->font()).height();
+		int delta = 0;
+		if (line.height()>vp.height()-2*margin)
+		{
+			// A line taller than the viewport (e.g. an inline image): keep its
+			// top visible instead of trying to fit its bottom.
+			if (cursorY<vp.top()+margin || cursorY>vp.bottom()-margin)
+				delta = cursorY-(vp.top()+margin);
+		}
+		else if (cursorY>vp.bottom()-margin)
+			delta = cursorY-(vp.bottom()-margin);
+		else if (cursorY<vp.top()+margin)
+			delta = cursorY-(vp.top()+margin);
+		if (delta!=0)
+			scroll->setValue(scroll->value()+delta);
+	}
+}
+
+QString VimPlugin::listRowText(int ARow) const
+{
+	IMessageWindow *window = contextWindow(QApplication::focusWidget());
+	MessageListModel *model = vimListModel(chatList(window));
+	if (model==NULL || ARow<0 || ARow>=model->rowCount())
+		return QString();
+	const QString html = model->index(ARow,0).data(MessageListModel::HtmlRole).toString();
+	return QTextDocumentFragment::fromHtml(html).toPlainText();
+}
+
+void VimPlugin::listLineRange(int ARow, int ADocPos, int &AFrom, int &ATo) const
+{
+	AFrom = ATo = 0;
+	QTextDocument *doc = listDocument(ARow);
+	if (doc==nullptr)
+		return;
+	QTextCursor cursor(doc);
+	cursor.setPosition(qBound(0,ADocPos,qMax(0,doc->characterCount()-1)));
+	QTextBlock block = cursor.block();
+	QTextLayout *layout = block.layout();
+	if (layout!=nullptr)
+	{
+		QTextLine line = layout->lineForTextPosition(cursor.positionInBlock());
+		if (line.isValid())
+		{
+			AFrom = block.position()+line.textStart();
+			ATo = AFrom+line.textLength();
+			return;
+		}
+	}
+	AFrom = block.position();
+	ATo = AFrom+block.length()-1;
+}
+
+QString VimPlugin::listLineText(int ARow, int ADocPos) const
+{
+	int from = 0, to = 0;
+	listLineRange(ARow,ADocPos,from,to);
+	QTextDocument *doc = listDocument(ARow);
+	if (doc==nullptr || to<=from)
+		return QString();
+	QTextCursor cursor(doc);
+	cursor.setPosition(from);
+	cursor.setPosition(to,QTextCursor::KeepAnchor);
+	QString text = cursor.selectedText();
+	text.replace(QChar(0x2029),QLatin1Char('\n'));
+	return text;
+}
+
+int VimPlugin::listTextLength(int ARow) const
+{
+	return listRowText(ARow).length();
+}
+
+QString VimPlugin::listDocTextRange(int ARowA, int ADocPosA, int ARowB, int ADocPosB) const
+{
+	if (ARowB<ARowA || (ARowB==ARowA && ADocPosB<ADocPosA))
+	{
+		qSwap(ARowA,ARowB);
+		qSwap(ADocPosA,ADocPosB);
+	}
+	IMessageWindow *window = contextWindow(QApplication::focusWidget());
+	QWidget *styleWidget = window!=NULL && window->viewWidget()!=NULL
+		? window->viewWidget()->styleWidget() : NULL;
+	IMessageViewDocumentProvider *provider =
+		qobject_cast<IMessageViewDocumentProvider *>(styleWidget);
+	MessageListModel *model = vimListModel(qobject_cast<QListView *>(styleWidget));
+	if (provider==NULL || model==NULL)
+		return QString();
+	QString result;
+	for (int row=ARowA; row<=ARowB && row<model->rowCount(); row++)
+	{
+		const QString id = model->index(row,0).data(MessageListModel::IdRole).toString();
+		QTextDocument *doc = provider->documentForMessage(id);
+		if (doc==nullptr)
+			continue;
+		int bodyStart = 0, bodyEnd = 0;
+		if (!provider->bodyRange(id,bodyStart,bodyEnd))
+		{
+			bodyStart = 0;
+			bodyEnd = qMax(0,doc->characterCount()-1);
+		}
+		const int from = row==ARowA ? qBound(bodyStart,ADocPosA,bodyEnd) : bodyStart;
+		const int to = row==ARowB ? qBound(bodyStart,ADocPosB,bodyEnd) : bodyEnd;
+		if (to<=from)
+			continue;
+		QTextCursor cursor(doc);
+		cursor.setPosition(from);
+		cursor.setPosition(to,QTextCursor::KeepAnchor);
+		QString part = cursor.selectedText();
+		part.replace(QChar(0x2029),QLatin1Char('\n'));
+		result += part;
+		if (row<ARowB && !result.endsWith(QLatin1Char('\n')))
+			result += QLatin1Char('\n');
+	}
+	return result;
+}
+
+QString VimPlugin::listTextRange(int ARowA, int APosA, int ARowB, int APosB) const
+{
+	if (ARowB<ARowA || (ARowB==ARowA && APosB<APosA))
+	{
+		qSwap(ARowA,ARowB);
+		qSwap(APosA,APosB);
+	}
+	QString result;
+	for (int row=ARowA; row<=ARowB; row++)
+	{
+		const QString text = listRowText(row);
+		const int from = row==ARowA ? qMin(APosA,text.length()) : 0;
+		const int to = row==ARowB ? qMin(APosB,text.length()) : text.length();
+		if (!result.isEmpty() && row>ARowA)
+			result += QLatin1Char('\n');
+		if (to>from)
+			result += text.mid(from,to-from);
+	}
+	return result;
+}
+
+bool VimPlugin::listSearch(bool ABackward, const QString &AText)
+{
+	IMessageWindow *window = contextWindow(QApplication::focusWidget());
+	MessageListModel *model = vimListModel(chatList(window));
+	if (model==NULL || AText.isEmpty())
+		return false;
+	const int count = model->rowCount();
+	const QTextDocument::FindFlags flags = ABackward
+		? QTextDocument::FindBackward : QTextDocument::FindFlag(0);
+
+	// Search from the current cursor forward in document order, then wrap
+	// around the whole chat once. A row is wrapped only after all other rows
+	// have been checked, so n/N crosses message boundaries normally.
+	for (int offset=0; offset<count; offset++)
+	{
+		int row = FListRow+(ABackward ? -offset : offset);
+		while (row<0) row += count;
+		while (row>=count) row -= count;
+		QTextDocument *doc = listDocument(row);
+		if (doc==nullptr)
+			continue;
+		const int lastChar = qMax(0,doc->characterCount()-1);
+		int from = offset==0
+			? (ABackward ? qMin(FListDocPos-1,lastChar) : qMin(FListDocPos+1,lastChar))
+			: (ABackward ? lastChar : 0);
+		if (from<0)
+			from = 0;
+		QTextCursor found = doc->find(AText,from,flags);
+		if (!found.isNull())
+		{
+			FListRow = row;
+			FListDocPos = found.selectionStart();
+			FListPos = qMin(FListPos,listTextLength(row));
+			FListSearchRow = row;
+			FListSearchPos = found.selectionStart();
+			FListSearchLen = found.selectionEnd()-found.selectionStart();
+			if (FListVisual)
+			{
+				FListAnchorRow = row;
+				FListAnchorPos = FListPos;
+				FListAnchorDocPos = FListDocPos;
+			}
+			listUpdateCursor();
+			QListView *list = chatList(window);
+			if (list!=NULL && !list->viewport()->rect().intersects(list->visualRect(model->index(row,0))))
+				list->scrollTo(model->index(row,0),QAbstractItemView::EnsureVisible);
+			return true;
+		}
+	}
+	// Only the tail of the starting row may contain a match behind the cursor.
+	QTextDocument *startDoc = listDocument(FListRow);
+	if (startDoc!=nullptr)
+	{
+		const int lastChar = qMax(0,startDoc->characterCount()-1);
+		QTextCursor found = startDoc->find(AText,ABackward ? lastChar : 0,flags);
+		if (!found.isNull())
+		{
+			FListDocPos = found.selectionStart();
+			FListPos = qMin(FListPos,listTextLength(FListRow));
+			FListSearchRow = FListRow;
+			FListSearchPos = found.selectionStart();
+			FListSearchLen = found.selectionEnd()-found.selectionStart();
+			if (FListVisual)
+			{
+				FListAnchorRow = FListRow;
+				FListAnchorPos = FListPos;
+				FListAnchorDocPos = FListDocPos;
+			}
+			listUpdateCursor();
+			return true;
+		}
+	}
+	return false;
 }
 
 IMessageEditWidget *VimPlugin::chatEditor(IMessageWindow *AWindow) const
@@ -854,8 +1285,12 @@ void VimPlugin::setApplicationMode(VimMode AMode)
 	if (FMode==VisualMode && AMode!=VisualMode)
 	{
 		rememberVisualSelection();
+		if (chatList(contextWindow(QApplication::focusWidget()))!=NULL)
+			FLastListVisual = {FListAnchorRow,FListAnchorDocPos,FListRow,FListDocPos,FVisualLine};
 		FVisualLine = false;
 	}
+	if (AMode!=VisualMode && AMode!=CaretMode)
+		FListVisual = false;
 	FMode = AMode;
 	FKeyBuffer.clear();
 	FCount = -1;
@@ -986,6 +1421,45 @@ static QTextCursor visibleCharacterCursor(QTextCursor ACursor, const QList<QPair
 
 void VimPlugin::updateCursor(IMessageWindow *AWindow, bool AEnsureVisible)
 {
+	QListView *list = chatList(AWindow);
+	if (list!=NULL)
+	{
+		if (FMode==InsertMode || FMode==CommandMode || FMode==SearchPromptMode)
+			return;
+		MessageListModel *model = vimListModel(list);
+		if (model==NULL || model->rowCount()==0)
+			return;
+		// FListRow/FListDocPos belong to the focused chat: a mode switch calls
+		// updateCursor() for every open window, so other windows must only
+		// clear stale selection and never overwrite the global vim cursor.
+		const bool active = AWindow==contextWindow(QApplication::focusWidget())
+			|| AWindow==activeChatWindow();
+		if (!active)
+		{
+			list->selectionModel()->clearSelection();
+			return;
+		}
+		FListRow = qBound(0,FListRow,model->rowCount()-1);
+		FListPos = qMin(FListPos,listTextLength(FListRow));
+		const QModelIndex index = model->index(FListRow,0);
+		// QAbstractItemView::setCurrentIndex() auto-scrolls to a row that is
+		// just outside the viewport, which makes crossing a message boundary
+		// jump by the whole row instead of one text line.
+		// QAbstractItemView reacts to currentChanged by calling scrollTo(),
+		// which jumps a whole row; our own pixel scroll handles visibility.
+		{
+			QSignalBlocker blocker(list->selectionModel());
+			list->selectionModel()->setCurrentIndex(index,QItemSelectionModel::NoUpdate);
+			list->selectionModel()->clearSelection();
+		}
+		// VISUAL text ranges are painted by the view itself; NORMAL/CARET
+		// show no selection at all.
+		if (AEnsureVisible)
+			list->scrollTo(index,QAbstractItemView::EnsureVisible);
+		listUpdateCursor();
+		return;
+	}
+
 	QTextBrowser *viewer = chatViewer(AWindow);
 	if (viewer==NULL)
 		return;
@@ -1099,11 +1573,17 @@ void VimPlugin::focusModeWidget(IMessageWindow *AWindow)
 	if (AWindow==NULL)
 		return;
 	QTextBrowser *viewer = chatViewer(AWindow);
+	QListView *list = chatList(AWindow);
 	IMessageEditWidget *editor = chatEditor(AWindow);
 	if (FMode==NormalMode || FMode==CaretMode || FMode==VisualMode)
 	{
-		if (AWindow->isActiveTabPage() && viewer!=NULL)
-			viewer->setFocus();
+		if (AWindow->isActiveTabPage())
+		{
+			if (list!=NULL)
+				list->setFocus();
+			else if (viewer!=NULL)
+				viewer->setFocus();
+		}
 	}
 	else if (editor!=NULL)
 	{
@@ -1192,8 +1672,13 @@ bool VimPlugin::eventFilter(QObject *watched, QEvent *event)
 			return false;
 		QWidget *focusWidget = QApplication::focusWidget();
 		IMessageWindow *window = contextWindow(focusWidget);
-		QTextBrowser *viewer = window!=NULL ? chatViewer(window) : NULL;
-		if (viewer==NULL || (focusWidget!=viewer && !viewer->isAncestorOf(focusWidget)))
+		bool inView = false;
+		if (window!=NULL && window->viewWidget()!=NULL)
+		{
+			QWidget *styleWidget = window->viewWidget()->styleWidget();
+			inView = styleWidget!=NULL && (focusWidget==styleWidget || styleWidget->isAncestorOf(focusWidget));
+		}
+		if (!inView)
 			return false;
 		const int action = resolveAction(FMode, QList<QKeyCombination>() << eventCombination(FMode,keyEvent));
 		if (action!=ActionScrollDown && action!=ActionScrollUp
@@ -1380,6 +1865,11 @@ bool VimPlugin::processKey(QKeyEvent *AEvent)
 	}
 	if (window!=NULL)
 	{
+		QWidget *styleWidget = window->viewWidget()!=NULL ? window->viewWidget()->styleWidget() : NULL;
+		QListView *list = qobject_cast<QListView *>(styleWidget);
+		if (list!=NULL && (focusWidget==list || list->isAncestorOf(focusWidget)))
+			return processViewerKey(AEvent);
+
 		QTextBrowser *viewer = chatViewer(window);
 		if (viewer!=NULL && (focusWidget==viewer || viewer->isAncestorOf(focusWidget)))
 			return processViewerKey(AEvent);
@@ -1721,9 +2211,11 @@ bool VimPlugin::processRosterKey(QKeyEvent *AEvent)
 		// vim often ends the roster navigation with Escape: move the focus
 		// back to the chat window, do not hide the whole application window
 		IMessageWindow *window = activeChatWindow();
-		if (window!=NULL && chatViewer(window)!=NULL)
+		QWidget *viewWidget = window!=NULL && window->viewWidget()!=NULL
+			? window->viewWidget()->styleWidget() : NULL;
+		if (viewWidget!=NULL)
 		{
-			chatViewer(window)->setFocus();
+			viewWidget->setFocus();
 			updateCursor(window);
 			return true;
 		}
@@ -1844,10 +2336,354 @@ bool VimPlugin::processEditorKey(QKeyEvent *AEvent)
 }
 
 // ============ actions ============
+bool VimPlugin::listAction(VimMode AMode, VimActionId AAction, int ACount,
+	IMessageWindow *AWindow, QListView *AList)
+{
+	// An empty chat has no rows to navigate, but input/command/paste actions
+	// must still reach the editor and command handlers.
+	MessageListModel *model = vimListModel(AList);
+	if (model==NULL || model->rowCount()==0)
+		return false;
+
+	const int steps = qMax(1,ACount);
+	const bool visual = AMode==VisualMode;
+	const bool caret = AMode==CaretMode;
+	const int rowCount = model->rowCount();
+
+	auto applySelection = [this,AList,model](int ARow) {
+		QItemSelectionModel *selection = AList->selectionModel();
+		selection->clearSelection();
+		// setCurrentIndex first: QAbstractItemView collapses the selection to
+		// the current row, so the VISUAL range must be applied afterwards.
+		QSignalBlocker blocker(selection);
+		selection->setCurrentIndex(model->index(ARow,0),QItemSelectionModel::NoUpdate);
+		selection->clearSelection();
+		listUpdateCursor();
+	};
+
+	switch (AAction)
+	{
+	case ActionScrollDown:
+	case ActionScrollUp:
+	case ActionScrollMessageUp:
+	case ActionScrollMessageDown:
+	case ActionMoveLeft:
+	case ActionMoveRight:
+		{
+			const bool lineStep = AAction==ActionScrollDown || AAction==ActionScrollUp;
+			const bool messageStep = AAction==ActionScrollMessageUp || AAction==ActionScrollMessageDown;
+			const bool up = AAction==ActionScrollUp || AAction==ActionScrollMessageUp;
+			if (lineStep && AMode==NormalMode)
+			{
+				// NORMAL has no visible cursor: scroll the viewport smoothly by
+				// text lines, like the arrow keys do in a QTextBrowser.
+				QScrollBar *scroll = AList->verticalScrollBar();
+				if (scroll!=NULL)
+				{
+					const int lineHeight = qMax(12,QFontMetrics(AList->font()).height());
+					scroll->setValue(scroll->value()+(up ? -steps*lineHeight : steps*lineHeight));
+				}
+				listSyncToView(AList);
+				return true;
+			}
+			// If the user scrolled away with the mouse, re-anchor the keyboard
+			// cursor to the visible area instead of jumping back to FListRow.
+			const QRect cursorRect = AList->visualRect(model->index(
+				qBound(0,FListRow,rowCount-1),0));
+			if (!AList->viewport()->rect().intersects(cursorRect))
+				listSyncToView(AList);
+			if (lineStep)
+			{
+				listMoveLines(steps,!up,visual);
+			}
+			else if (messageStep)
+			{
+				FListRow = qBound(0,FListRow+(up ? -steps : steps),rowCount-1);
+				FListPos = qMin(FListPos,listTextLength(FListRow));
+				QTextDocument *doc = listDocument(FListRow);
+				FListDocPos = listContentPos(doc,!up);
+				AList->scrollTo(model->index(FListRow,0),QAbstractItemView::PositionAtTop);
+			}
+			else if (AAction==ActionMoveLeft || AAction==ActionMoveRight)
+			{
+				if (visual && FVisualLine)
+					return true;
+				const bool left = AAction==ActionMoveLeft;
+				QTextDocument *doc = listDocument(FListRow);
+				if (doc!=NULL)
+				{
+					QTextCursor cursor(doc);
+					cursor.setPosition(qMin(FListDocPos,qMax(0,doc->characterCount()-1)));
+					cursor.movePosition(left ? QTextCursor::Left : QTextCursor::Right,
+						QTextCursor::MoveAnchor,steps);
+					FListDocPos = cursor.position();
+				}
+				FListPos = qBound(0,FListPos+(left ? -steps : steps),listTextLength(FListRow));
+			}
+			// VISUAL keeps the anchor fixed so motions extend the selection;
+			// NORMAL/CARET have no selection and the anchor follows the cursor.
+			if (visual)
+				FListVisual = true;
+			else
+			{
+				FListAnchorRow = FListRow;
+				FListAnchorPos = FListPos;
+				FListAnchorDocPos = FListDocPos;
+			}
+			applySelection(FListRow);
+		}
+		return true;
+
+	case ActionGotoFirstLine:
+	case ActionGotoLastLine:
+		FListRow = AAction==ActionGotoFirstLine ? 0 : rowCount-1;
+		FListPos = 0;
+		{
+			QTextDocument *doc = listDocument(FListRow);
+			FListDocPos = listContentPos(doc,AAction==ActionGotoFirstLine);
+		}
+		if (!visual)
+		{
+			FListAnchorRow = FListRow;
+			FListAnchorPos = 0;
+			FListAnchorDocPos = FListDocPos;
+		}
+		else
+			FListVisual = true;
+		applySelection(FListRow);
+		listEnsureVisible(AList,FListRow);
+		return true;
+
+	case ActionCopyMessage:
+	case ActionCopyBlock:
+	case ActionVisualCopy:
+	case ActionCopyNick:
+	case ActionCopyJid:
+		{
+			QListView *list = chatList(contextWindow(QApplication::focusWidget()));
+			MessageListModel *model = vimListModel(list);
+			QString text;
+			int flashRow = FListRow;
+			int flashFrom = 0;
+			int flashTo = 0;
+			if (AAction==ActionCopyNick || AAction==ActionCopyJid)
+			{
+				if (model!=NULL && FListRow>=0 && FListRow<model->rowCount())
+				{
+					const IMessageStyleContentOptions options =
+						model->index(FListRow,0).data(MessageListModel::OptionsRole)
+							.value<IMessageStyleContentOptions>();
+					text = AAction==ActionCopyNick ? options.senderName : Jid(options.senderId).bare();
+				}
+			}
+			else if (AAction==ActionVisualCopy && FListVisual && FVisualLine)
+			{
+				const int first = qMin(FListAnchorRow,FListRow);
+				const int last = qMax(FListAnchorRow,FListRow);
+				for (int row=first; row<=last && model!=NULL && row<model->rowCount(); row++)
+				{
+					const IMessageStyleContentOptions options =
+						model->index(row,0).data(MessageListModel::OptionsRole)
+							.value<IMessageStyleContentOptions>();
+					if (!text.isEmpty())
+						text += QLatin1Char('\n');
+					if (!options.senderName.isEmpty())
+						text += options.senderName+QStringLiteral(": ");
+					text += listRowText(row);
+				}
+				flashRow = -1;
+			}
+			else if (AAction==ActionVisualCopy && FListVisual)
+			{
+				int selRowA = FListAnchorRow, selPosA = FListAnchorDocPos;
+				int selRowB = FListRow, selPosB = FListDocPos;
+				listVisualRange(selRowA,selPosA,selRowB,selPosB);
+				text = listDocTextRange(selRowA,selPosA,selRowB,selPosB);
+				flashRow = -1;
+			}
+			else if (AAction==ActionCopyMessage)
+			{
+				if (model!=NULL && FListRow>=0 && FListRow<model->rowCount())
+				{
+					const IMessageStyleContentOptions options =
+						model->index(FListRow,0).data(MessageListModel::OptionsRole)
+							.value<IMessageStyleContentOptions>();
+					if (!options.senderName.isEmpty())
+						text = options.senderName+QStringLiteral(": ");
+					text += listRowText(FListRow);
+				}
+			}
+			else if (AAction==ActionCopyBlock)
+			{
+				// yy copies the single displayed (visual) line under the cursor.
+				text = listLineText(FListRow,FListDocPos);
+				listLineRange(FListRow,FListDocPos,flashFrom,flashTo);
+			}
+			else
+			{
+				text = listRowText(FListRow);
+			}
+			if (!text.isEmpty())
+			{
+				QApplication::clipboard()->setText(text);
+				QApplication::clipboard()->setText(text,QClipboard::Selection);
+				if (list!=NULL && flashRow>=0)
+				{
+					if (flashTo<=flashFrom)
+					{
+						QTextDocument *doc = listDocument(flashRow);
+						flashTo = doc!=NULL ? qMax(0,doc->characterCount()-1) : 0;
+					}
+					QMetaObject::invokeMethod(list,"flashVimRange",Qt::DirectConnection,
+						Q_ARG(int,flashRow),Q_ARG(int,flashFrom),Q_ARG(int,flashTo));
+				}
+			}
+			else
+				QApplication::beep();
+			// Like vim, yanking out of VISUAL returns to NORMAL.
+			if (AMode==VisualMode)
+				setApplicationMode(NormalMode);
+		}
+		return true;
+
+	case ActionOpenLink:
+		{
+			QTextDocument *doc = listDocument(FListRow);
+			if (doc!=nullptr)
+			{
+				QTextCursor cursor(doc);
+				cursor.setPosition(qBound(0,FListDocPos,qMax(0,doc->characterCount()-1)));
+				QString href = cursor.charFormat().anchorHref();
+				if (href.isEmpty())
+				{
+					cursor.movePosition(QTextCursor::NextCharacter);
+					href = cursor.charFormat().anchorHref();
+				}
+				if (!href.isEmpty())
+				{
+					QUrl url(href.trimmed());
+					if (!url.isValid() || url.scheme().isEmpty())
+						url = QUrl::fromUserInput(href.trimmed());
+					IMessageViewWidget *viewWidget = AWindow!=NULL ? AWindow->viewWidget() : NULL;
+					const QMultiMap<int,IMessageViewUrlHandler *> handlers = FMessageWidgets->viewUrlHandlers();
+					for (QMultiMap<int,IMessageViewUrlHandler *>::const_iterator it=handlers.constBegin();
+						it!=handlers.constEnd(); ++it)
+						if (it.value()->messageViewUrlOpen(it.key(),viewWidget,url))
+							return true;
+				}
+			}
+			QApplication::beep();
+		}
+		return true;
+
+	case ActionEnterVisual:
+		{
+		if (AMode==VisualMode)
+		{
+			if (FVisualLine)
+			{
+				FVisualLine = false;
+				applySelection(FListRow);
+			}
+			else
+				setApplicationMode(NormalMode);
+			return true;
+		}
+		// A mouse scroll may have left FListRow far from the viewport; do not
+		// let setCurrentIndex() jump the feed back to that stale row.
+		const QRect cursorRect = AList->visualRect(model->index(
+			qBound(0,FListRow,rowCount-1),0));
+		if (!AList->viewport()->rect().intersects(cursorRect))
+			listSyncToView(AList);
+		FVisualLine = false;
+		FListAnchorRow = FListRow;
+		FListAnchorPos = FListPos;
+		FListAnchorDocPos = FListDocPos;
+		if (AMode==CaretMode)
+		{
+			// 'v' in CARET turns the visible cursor into the VISUAL anchor.
+			FListVisual = true;
+			setApplicationMode(VisualMode);
+			applySelection(FListRow);
+		}
+		else
+		{
+			// NORMAL enters CARET first (visible cursor, no selection);
+			// the next 'v' starts VISUAL, matching the classic view.
+			FListVisual = false;
+			setApplicationMode(CaretMode);
+			applySelection(FListRow);
+		}
+		return true;
+		}
+
+	case ActionEnterVisualLine:
+		{
+			const QRect cursorRect = AList->visualRect(model->index(
+				qBound(0,FListRow,rowCount-1),0));
+			if (!AList->viewport()->rect().intersects(cursorRect))
+				listSyncToView(AList);
+			FVisualLine = true;
+			FListVisual = true;
+			FListAnchorRow = FListRow;
+			FListAnchorPos = 0;
+			QTextDocument *doc = listDocument(FListRow);
+			FListAnchorDocPos = listContentPos(doc,true);
+			FListPos = 0;
+			FListDocPos = listContentPos(doc,false);
+			setApplicationMode(VisualMode);
+			applySelection(FListRow);
+		}
+		return true;
+
+	case ActionReselectVisual:
+		if (FLastListVisual.anchorRow<0 || FLastListVisual.row<0)
+			return true;
+		FListAnchorRow = FLastListVisual.anchorRow;
+		FListAnchorDocPos = FLastListVisual.anchorPos;
+		FListRow = FLastListVisual.row;
+		FListDocPos = FLastListVisual.pos;
+		FListPos = qMin(FListPos,listTextLength(FListRow));
+		FVisualLine = FLastListVisual.linewise;
+		FListVisual = true;
+		setApplicationMode(VisualMode);
+		applySelection(FListRow);
+		listEnsureVisible(AList,FListRow);
+		return true;
+
+	case ActionSwapSelectionEnds:
+		if (!FListVisual)
+			return true;
+		qSwap(FListAnchorRow,FListRow);
+		qSwap(FListAnchorPos,FListPos);
+		qSwap(FListAnchorDocPos,FListDocPos);
+		applySelection(FListRow);
+		listEnsureVisible(AList,FListRow);
+		return true;
+
+	case ActionNextSearchMatch:
+	case ActionPrevSearchMatch:
+		if (listSearch(AAction==ActionPrevSearchMatch,FListSearch))
+		{
+			applySelection(FListRow);
+			listEnsureVisible(AList,FListRow);
+		}
+		else
+			QApplication::beep();
+		return true;
+
+	default:
+		return false;
+	}
+}
+
 bool VimPlugin::executeAction(VimMode AMode, VimActionId AAction, int ACount)
 {
 	IMessageWindow *window = contextWindow(QApplication::focusWidget());
 	QTextBrowser *viewer = window!=NULL ? chatViewer(window) : NULL;
+	QListView *list = window!=NULL ? chatList(window) : NULL;
+	if (list!=NULL && listAction(AMode,AAction,ACount,window,list))
+		return true;
 
 	// NORMAL shows no cursor and the native scrolling keys do not move it:
 	// every action that works on the text cursor starts from the visible area
@@ -2525,8 +3361,6 @@ void VimPlugin::doSearchNext(bool ABackward)
 	if (window==NULL)
 		window = activeChatWindow();
 	QTextBrowser *viewer = window!=NULL ? chatViewer(window) : NULL;
-	if (viewer==NULL)
-		return;
 
 	IMessageEditWidget *editor = chatEditor(window);
 	if (editor!=NULL)
@@ -2537,6 +3371,30 @@ void VimPlugin::doSearchNext(bool ABackward)
 		if (!prompt.isEmpty())
 			FSearchString = prompt;
 		editor->document()->setPlainText(QString());
+	}
+
+	if (viewer==NULL)
+	{
+		// Per-message view: search the row bodies and move the vim cursor.
+		FListSearch = FSearchString;
+		if (FListSearch.isEmpty())
+		{
+			FListSearchRow = -1;
+			FListSearchLen = 0;
+			listUpdateCursor();
+			setApplicationMode(NormalMode);
+			return;
+		}
+		if (!listSearch(ABackward,FListSearch))
+			QApplication::beep();
+		else
+		{
+			QListView *list = chatList(window);
+			listEnsureVisible(list,FListRow);
+			updateCursor(window);
+		}
+		setApplicationMode(NormalMode);
+		return;
 	}
 
 	if (FSearchString.isEmpty())

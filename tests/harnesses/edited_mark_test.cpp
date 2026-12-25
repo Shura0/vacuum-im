@@ -1,7 +1,8 @@
 // Offscreen check of the edited pencil for store-resolved corrections:
 // the store marks the visible row, the style options carry the flag, and
-// messagecorrect contributes a pencil through the marks slot and cleans up
-// its temporary locator afterwards.
+// messagecorrect contributes the pencil glyph directly through the marks slot
+// with no hidden locator. Right-tab alignment is done once by
+// SimpleMessageStyle::alignRowMarks() for the per-row view.
 #include <QApplication>
 #include <QTextBrowser>
 #include <QTextCursor>
@@ -79,7 +80,7 @@ int main(int argc, char **argv)
 	options.edited = true;
 	options.messageId = "edit-1";
 
-	// 3. The marks slot contributes the pencil and the deferred pass cleans up.
+	// 3. The marks slot contributes the pencil directly, with no hidden token.
 	MessageCorrect correct;
 	QTextBrowser browser;
 	QString html = correct.messageStyleContentSlot(MSHO_MESSAGECORRECT,&browser,
@@ -87,13 +88,9 @@ int main(int argc, char **argv)
 	CHECK(html.contains("&#9998;"),"marks slot contributes the pencil glyph");
 	QTextCursor cursor(browser.document());
 	cursor.insertHtml("body"+html);
-	CHECK(browser.document()->toPlainText().contains(QChar(0x270E)),"pencil lands in the document");
-	pump();
 	const QString text = browser.document()->toPlainText();
-	CHECK(!text.contains(QChar(0x200D)),"temporary locator is removed after alignment");
+	CHECK(text==QLatin1String("body")+QChar(0x270E),"only the body and the pencil are in the text");
 	CHECK(text.count(QChar(0x270E))==1,"the pencil is inserted exactly once");
-	CHECK(browser.document()->findBlock(0).blockFormat().tabPositions().isEmpty()==false,
-		"right tab stop applied for the mark");
 
 	printf(failed ? "\n%d CHECK(S) FAILED\n" : "\nALL CHECKS PASSED\n",failed);
 	return failed ? 1 : 0;

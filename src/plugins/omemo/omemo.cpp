@@ -18,6 +18,7 @@
 #include <definitions/toolbargroups.h>
 #include <utils/iconstorage.h>
 #include <utils/logger.h>
+#include <utils/messageviewdocuments.h>
 #include <utils/message.h>
 #include <utils/options.h>
 #include <utils/textmanager.h>
@@ -176,20 +177,6 @@ static bool contactSupportsOmemo(OmemoAccount *AAccount, const QString &AJid)
 		&& AAccount->isDeviceListKnown(jid) && AAccount->hasDevices(jid);
 }
 
-static QString omemoMarkToken(const QString &AMessageId)
-{
-	quint32 hash = qHash(AMessageId);
-	QString token(QChar(0x2064)); // invisible plus, distinct from chatmarker tokens
-	static const ushort keys[] = {0x2064,0x2060,0x2061,0x2062,0x2063,0x200B,0x200C,0x200D};
-	const int keyCount = sizeof(keys)/sizeof(keys[0]);
-	for (int i=0; i<7; i++)
-	{
-		token += QChar(keys[hash % keyCount]);
-		hash >>= 3;
-	}
-	return token;
-}
-
 Omemo::Omemo() :
 	FPluginManager(nullptr),
 	FAccountManager(nullptr),
@@ -201,7 +188,6 @@ Omemo::Omemo() :
 	FOptionsManager(nullptr),
 	FMessageStore(nullptr),
 	FAttachments(nullptr),
-	FMessageContextManager(nullptr),
 	FMediaConsumerActive(false),
 	FAccountRemoving(false)
 {
@@ -286,7 +272,6 @@ bool Omemo::initConnections(IPluginManager *APluginManager, int &AInitOrder)
 	if (plugin != nullptr)
 	{
 		FMessageWidgets = qobject_cast<IMessageWidgets *>(plugin->instance());
-		FMessageContextManager = qobject_cast<IMessageDocumentContextManager *>(plugin->instance());
 	}
 
 	plugin = APluginManager->pluginInterface(QStringLiteral("IOptionsManager")).value(0,nullptr);
@@ -1805,21 +1790,29 @@ bool Omemo::messageStyleContentInsert(int AOrder, QWidget *AWidget, const QStrin
 	if (AOrder != MSHO_OMEMO)
 		return false;
 
-	AModifiedHtml = AHtml;
+	// Keep earlier handlers' modifications (e.g. ImageViewer's inline
+	// previews): only initialize the buffer when nobody has written to it.
+	if (AModifiedHtml.isEmpty())
+		AModifiedHtml = AHtml;
 	if (FAttachments == nullptr || AWidget == nullptr)
 		return true;
 
-	QTextBrowser *browser = qobject_cast<QTextBrowser *>(AWidget);
-	QTextDocument *doc = browser != nullptr ? browser->document() : nullptr;
-	if (doc == nullptr)
-		return true;
+	// The per-message view has no shared document to patch on download
+	// completion, but cached attachments are still embedded inline here.
+	const bool perMessage = qobject_cast<IMessageViewDocumentProvider *>(AWidget)!=nullptr;
+	QTextDocument *doc = nullptr;
+	if (!perMessage)
+	{
+		QTextBrowser *browser = qobject_cast<QTextBrowser *>(AWidget);
+		doc = browser != nullptr ? browser->document() : nullptr;
+		if (doc == nullptr)
+			return true;
+	}
 
 	// The anchors of the message are matched against the sanitized
 	// attachment urls the same way the Image Viewer does it.  When the
 	// decrypted file is in the cache the link is replaced by an inline image,
-	// otherwise the download is scheduled and completed lazily.
-	MessageDocumentContext context;
-	bool contextRegistered = false;
+	// otherwise the download is scheduled for a later render.
 
 	struct AnchorMatch
 	{
@@ -1828,7 +1821,7 @@ bool Omemo::messageStyleContentInsert(int AOrder, QWidget *AWidget, const QStrin
 		QString href;
 	};
 	QList<AnchorMatch> matches;
-	QRegularExpressionMatchIterator it = AnchorsRegex.globalMatch(AHtml);
+	QRegularExpressionMatchIterator it = AnchorsRegex.globalMatch(AModifiedHtml);
 	while (it.hasNext())
 	{
 		const QRegularExpressionMatch match = it.next();
@@ -1883,13 +1876,9 @@ bool Omemo::messageStyleContentInsert(int AOrder, QWidget *AWidget, const QStrin
 			if (FMediaConsumerActive && imageFile)
 				continue;	// the image viewer will request the decrypted file itself
 
-			// The file download is deduplicated, the image is inserted into
-			// the document when the download completes.
-			if (!contextRegistered && FMessageContextManager != nullptr)
-				contextRegistered = FMessageContextManager->beginMessageContext(doc,context);
+			// The file download is deduplicated; the image is embedded on a
+			// later render (or by the media consumer) once it is cached.
 			FAttachments->downloadAttachment(account,anchor.href);
-			if (contextRegistered)
-				appendPendingAttachmentInsert(doc,context,anchor.href);
 		}
 	}
 
@@ -1972,97 +1961,6 @@ bool Omemo::isAttachmentUrl(const QString &ACleanUrl, OmemoAccount **AAccount) c
 	return false;
 }
 
-bool Omemo::findAnchorFragment(QTextDocument *ADocument, const MessageDocumentContext &AContext,
-	const QString &AHref, const IMessageDocumentContextManager *AManager, QTextFragment &AFragment)
-{
-	if (ADocument == nullptr || AContext.document != ADocument || AHref.isEmpty()
-		|| AManager == nullptr || !AManager->isMessageContextValid(AContext))
-		return false;
-
-	const int startPos = AContext.atStart ? 0 : AContext.marker.position() + 1;
-	const int endPos = AManager->nextMessagePosition(AContext);
-	for (QTextBlock block = ADocument->findBlock(startPos); block.isValid(); block = block.next())
-	{
-		if (endPos >= 0 && block.position() >= endPos)
-			break;
-		for (QTextBlock::Iterator it = block.begin(); !it.atEnd(); ++it)
-		{
-			const QTextFragment &fragment = it.fragment();
-			const int fragStart = fragment.position();
-			const int fragEnd = fragStart + fragment.length();
-			if (fragEnd <= startPos || fragStart < startPos)
-				continue;
-			if (endPos >= 0 && fragStart >= endPos)
-				break;
-			if (endPos >= 0 && fragEnd > endPos)
-				continue;
-			const QTextCharFormat format = fragment.charFormat();
-			if (format.isAnchor() && format.anchorHref() == AHref)
-			{
-				AFragment = fragment;
-				return true;
-			}
-		}
-	}
-	return false;
-}
-
-bool Omemo::insertAttachmentImage(QTextDocument *ADocument, const MessageDocumentContext &AContext,
-	const QString &ACleanUrl, const QString &ALocalFile, const IMessageDocumentContextManager *AManager)
-{
-	QTextFragment fragment;
-	if (!findAnchorFragment(ADocument,AContext,ACleanUrl,AManager,fragment))
-		return false;
-
-	QTextCursor cursor(ADocument);
-	cursor.setPosition(fragment.position() + fragment.length());
-
-	if (OmemoAttachments::isImageFilePath(ALocalFile))
-	{
-		// Anchored image char format, so links and the context menu work
-		// the same way as for the plain text links.
-		QTextImageFormat format;
-		format.setName(QUrl::fromLocalFile(ALocalFile).toString());
-		format.setToolTip(OmemoAttachments::attachmentFileName(ACleanUrl));
-		format.setAnchor(true);
-		format.setAnchorHref(ACleanUrl);
-		format.setProperty(TMI_IMAGE_LINK_URL,ACleanUrl);
-		cursor.insertImage(format);
-	}
-	else
-	{
-		// A non-image file is shown under its own name: the anchor text (the
-		// sanitized url) is replaced by "name (size)".  The anchor format is
-		// preserved so the link stays clickable.
-		const QString label = OmemoAttachments::attachmentFileName(ACleanUrl)
-			+ QLatin1String(" (") + OmemoAttachments::formatFileSize(QFileInfo(ALocalFile).size())
-			+ QLatin1String(")");
-		cursor.setPosition(fragment.position());
-		cursor.setPosition(fragment.position() + fragment.length(),QTextCursor::KeepAnchor);
-		cursor.insertText(label,fragment.charFormat());
-	}
-	return true;
-}
-
-void Omemo::appendPendingAttachmentInsert(QTextDocument *ADocument,
-	const MessageDocumentContext &AContext, const QString &ACleanUrl)
-{
-	for (int i = FPendingAttachmentInserts.count()-1; i >= 0; --i)
-	{
-		if (FPendingAttachmentInserts.at(i).document.isNull())
-			FPendingAttachmentInserts.removeAt(i);
-		else if (FPendingAttachmentInserts.at(i).url == ACleanUrl
-			&& FPendingAttachmentInserts.at(i).context.document == ADocument)
-			return;
-	}
-
-	AttachmentInsert insert;
-	insert.document = ADocument;
-	insert.context = AContext;
-	insert.url = ACleanUrl;
-	FPendingAttachmentInserts.append(insert);
-}
-
 void Omemo::onAttachmentReady(OmemoAccount *AAccount, const QString &ACleanUrl, bool ASuccess)
 {
 	// Failures are logged where they happen; nothing can be inserted then.
@@ -2096,21 +1994,6 @@ void Omemo::onAttachmentReady(OmemoAccount *AAccount, const QString &ACleanUrl, 
 		QTimer::singleShot(0,this,[handler,readyPath]() { handler(readyPath); });
 	}
 
-	for (int i = FPendingAttachmentInserts.count()-1; i >= 0; --i)
-	{
-		const AttachmentInsert &insert = FPendingAttachmentInserts.at(i);
-		if (insert.document.isNull())
-		{
-			FPendingAttachmentInserts.removeAt(i);
-			continue;
-		}
-		if (insert.url != ACleanUrl)
-			continue;
-
-		const QString localFile = OmemoAttachments::attachmentFilePath(AAccount,insert.url);
-		if (insertAttachmentImage(insert.document,insert.context,insert.url,localFile,FMessageContextManager))
-			FPendingAttachmentInserts.removeAt(i);
-	}
 }
 
 bool Omemo::messageViewUrlOpen(int AOrder, IMessageViewWidget *AWidget, const QUrl &AUrl)
@@ -2157,92 +2040,8 @@ QString Omemo::messageStyleContentSlot(int AOrder, QWidget *AWidget,
 	if (status == StatusUnknown)
 		return QString();
 
-	QTextBrowser *browser = qobject_cast<QTextBrowser *>(AWidget);
-	if (browser == nullptr)
-		return QString();
-
-	// The glyph goes into the same right-aligned marks slot as delivery
-	// receipts and the edited pencil.  A deferred pass adds a right tab stop
-	// when no other plugin has already created one for this line.
-	QPointer<QTextBrowser> guard(browser);
-	const QString messageId = AOptions.messageId;
-	QTimer::singleShot(0,this,[this,guard,messageId]() {
-		if (guard != nullptr)
-			alignOmemoMark(guard,messageId);
-	});
-
-	return omemoMarkToken(messageId) + omemoMarkHtml(status);
-}
-
-void Omemo::alignOmemoMark(QTextBrowser *ABrowser, const QString &AMessageId) const
-{
-	if (ABrowser == nullptr || ABrowser->document() == nullptr)
-		return;
-
-	QTextDocument *document = ABrowser->document();
-	const QString token = omemoMarkToken(AMessageId);
-	QTextCursor found = document->find(token);
-	if (found.isNull())
-		return;
-
-	const int tokenPos = found.selectionStart();
-	QTextBlock block = document->findBlock(tokenPos);
-	if (!block.isValid())
-		return;
-
-	const int relativePos = tokenPos - block.position();
-	const bool hasTab = block.text().left(relativePos).contains(QChar(0x0009));
-	QTextBlockFormat blockFormat = block.blockFormat();
-	QList<QTextOption::Tab> tabs = blockFormat.tabPositions();
-	bool hasRightTab = false;
-	for (int i=0; i<tabs.count(); i++)
-	{
-		if (tabs.at(i).type == QTextOption::RightTab)
-		{
-			hasRightTab = true;
-			break;
-		}
-	}
-
-	const qreal usableWidth = ABrowser->viewport()->width() - 2*document->documentMargin();
-	const char32_t lockCode = 0x1F512;
-	const QString lockGlyph = QString::fromUcs4(&lockCode,1);
-	const qreal markerWidth = QFontMetricsF(ABrowser->font()).horizontalAdvance(lockGlyph) + 8;
-
-	if (!hasTab)
-	{
-		if (usableWidth <= markerWidth)
-			return;
-		QTextCursor tabCursor(document);
-		tabCursor.setPosition(tokenPos);
-		tabCursor.insertText(QChar(0x0009));
-	}
-
-	if (hasRightTab || usableWidth <= markerWidth)
-		return;
-
-	QTextCursor blockCursor(document);
-	blockCursor.setPosition(tokenPos);
-	blockFormat = blockCursor.block().blockFormat();
-	tabs = blockFormat.tabPositions();
-	QTextOption::Tab tab;
-	tab.type = QTextOption::RightTab;
-	tab.position = usableWidth - markerWidth;
-	int rightTab = -1;
-	for (int i=0; i<tabs.count(); i++)
-	{
-		if (tabs.at(i).type == QTextOption::RightTab)
-		{
-			rightTab = i;
-			break;
-		}
-	}
-	if (rightTab >= 0)
-		tabs[rightTab] = tab;
-	else
-		tabs.append(tab);
-	blockFormat.setTabPositions(tabs);
-	blockCursor.setBlockFormat(blockFormat);
+	// The renderer aligns the marks run from the visible glyph itself.
+	return omemoMarkHtml(status);
 }
 
 QString Omemo::omemoMarkHtml(int AStatus) const

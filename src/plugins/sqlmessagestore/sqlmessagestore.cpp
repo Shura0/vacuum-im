@@ -753,7 +753,7 @@ void SqlMessageStore::onStoreReadyChanged(bool AReady)
 
 void SqlMessageStore::migrateMarkStates()
 {
-	if (FMarksMigrated)
+	if (FMarksMigrated || FStore==NULL || FStore->legacyMarksMigrated())
 		return;
 	FMarksMigrated = true;
 	QString dir = Options::filesPath();
@@ -801,5 +801,6 @@ void SqlMessageStore::migrateMarkStates()
 		}
 		LOG_INFO(QString("Message store: migrated %1 marks from %2").arg(migrated).arg(file));
 	}
+	FStore->setLegacyMarksMigrated();
 }
 

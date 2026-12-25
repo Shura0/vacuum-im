@@ -43,6 +43,8 @@ struct WindowStatus {
 	QDateTime firstUnreadTime;
 	// Document position where each shown message starts, in display order.
 	QList<QPair<QDateTime,int> > messagePositions;
+	// Message ids in display order, for views with one row per message.
+	QList< QPair<QDateTime,QString> > rowMessageIds;
 };
 
 struct WindowContent {

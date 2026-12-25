@@ -29,6 +29,7 @@
 #include <QTextFragment>
 
 class QTextBrowser;
+class QWidget;
 class QTextDocument;
 
 typedef std::function<void(const QString &AFilePath)> MediaHandler;
@@ -134,16 +135,6 @@ private:
 		QString contactJid;
 		Stanza stanza;
 	};
-	// A message whose decrypted attachment is still downloading.  When the
-	// file is ready the image is inserted directly into the view document at
-	// the link of the attachment.
-	struct AttachmentInsert
-	{
-		QPointer<QTextDocument> document;
-		MessageDocumentContext context;
-		QString url;
-	};
-
 	void startAccount(OmemoAccount *AAccount);
 	OmemoAccount *accountForStream(const Jid &AStreamJid);
 	OmemoAccount *accountById(const QUuid &AAccountId) const;
@@ -155,7 +146,6 @@ private:
 	void setMessageStatus(const QString &AMessageId, int AStatus);
 	int messageStatus(const QString &AMessageId) const;
 	QString omemoMarkHtml(int AStatus) const;
-	void alignOmemoMark(QTextBrowser *ABrowser, const QString &AMessageId) const;
 	void markOutgoingStatus(const Jid &AStreamJid, Message &AMessage);
 	static void markStanzaStatus(Stanza &AStanza, int AStatus);
 	static QString statusName(int AStatus);
@@ -180,11 +170,6 @@ private:
 	QString sanitizeOmemoBody(OmemoAccount *AAccount, const QString &APlain, bool AAutoDownload) const;
 	// XEP-0454 decrypted attachment display support
 	bool isAttachmentUrl(const QString &ACleanUrl, OmemoAccount **AAccount) const;
-	void appendPendingAttachmentInsert(QTextDocument *ADocument, const MessageDocumentContext &AContext, const QString &ACleanUrl);
-	static bool findAnchorFragment(QTextDocument *ADocument, const MessageDocumentContext &AContext,
-		const QString &AHref, const IMessageDocumentContextManager *AManager, QTextFragment &AFragment);
-	static bool insertAttachmentImage(QTextDocument *ADocument, const MessageDocumentContext &AContext,
-		const QString &ACleanUrl, const QString &ALocalFile, const IMessageDocumentContextManager *AManager);
 	static QString decodedHtmlAttribute(const QString &AValue);
 
 private:
@@ -198,7 +183,6 @@ private:
 	IOptionsManager *FOptionsManager;
 	IMessageStore *FMessageStore;
 	OmemoAttachments *FAttachments;
-	IMessageDocumentContextManager *FMessageContextManager;
 	// True when the image viewer renders provider urls in its galleries;
 	// the plugin then does not insert its own inline images.
 	bool FMediaConsumerActive;
@@ -208,7 +192,6 @@ private:
 	QHash<QString, OmemoAccount *> FStreamAccounts;
 	QHash<QString, StanzaHandles> FStanzaHandles;
 	QHash<QString, QList<PendingMessage> > FPendingMessages;
-	QList<AttachmentInsert> FPendingAttachmentInserts;
 	// url -> target path; "Save as..." waiting for the download to complete
 	QHash<QString, QString> FPendingSaves;
 	QHash<IMessageChatWindow *, Action *> FLockActions;

@@ -9,7 +9,7 @@
 #include <definitions/optionwidgetorders.h>
 #include <utils/logger.h>
 #include <utils/options.h>
-#include <utils/messageviewrange.h>
+#include <utils/messageviewdocuments.h>
 #include <utils/messagemarkgate.h>
 #include <QTextBrowser>
 #include <QTextBlock>
@@ -28,27 +28,9 @@
 // <markable/> is acknowledged with a <displayed/> marker as soon as the chat
 // window is actually shown to the user.
 //
-// The state of an outgoing message is bound to the message in the style
-// document with an invisible per-message token (a different zero-width
-// sequence than the one used by the message receipts plugin) which is placed
-// by the message style template through the %contentSlot:marks% slot. Once a
-// chat marker is received all messages up to the referenced one are marked as
-// displayed, so the marker semantics stay cumulative like the spec requires.
-
-// Builds an invisible tag which binds a chat marker to a given stanza id.
-static QString messageMarkerToken(const QString &AMessageId)
-{
-	quint32 hash = qHash(AMessageId);
-	QString token;
-	static const ushort keys[] = {0x2063,0x2062,0x2061,0x2060,0x200D,0x200C,0x200B};
-	const int keyCount = sizeof(keys)/sizeof(keys[0]);
-	for (int i=0; i<6; i++)
-	{
-		token += QChar(keys[hash % keyCount]);
-		hash >>= 3;
-	}
-	return token;
-}
+// The displayed glyph is drawn by the style engine from the store-owned row
+// state; no invisible locator is used. Once a chat marker is received all rows
+// up to the referenced one are marked displayed, as the spec requires.
 
 MessageChatMarkers::MessageChatMarkers()
 {
@@ -57,7 +39,6 @@ MessageChatMarkers::MessageChatMarkers()
 	FDiscovery = NULL;
 	FMessageProcessor = NULL;
 	FMessageWidgets = NULL;
-	FMessageContextManager = NULL;
 	FMessageStore = NULL;
 	FOptionsManager = NULL;
 }
@@ -118,7 +99,6 @@ bool MessageChatMarkers::initConnections(IPluginManager *APluginManager, int &AI
 	if (plugin)
 	{
 		FMessageWidgets = qobject_cast<IMessageWidgets *>(plugin->instance());
-		FMessageContextManager = qobject_cast<IMessageDocumentContextManager *>(plugin->instance());
 	}
 
 	plugin = APluginManager->pluginInterface("IOptionsManager").value(0,NULL);
@@ -267,50 +247,13 @@ QString MessageChatMarkers::messageStyleContentSlot(int AOrder, QWidget *AWidget
 		|| AOptions.messageId.isEmpty())
 		return QString();
 
-	if (qobject_cast<QTextBrowser *>(AWidget) == NULL)
-		return QString();
-
-	// Only messages which requested a marker get the invisible token; the
-	// displayed glyph is applied by a deferred pass once the content is in
-	// the style document. The state comes from the store row (or the live
-	// editor's data role), never from a side JSON file.
+	// The state comes from the store row (or the live editor's data role).
 	if (AOptions.displayedState < IMessageStore::DisplayMarkable)
 		return QString();
 
-	// Register the boundary before insertion so a late displayed marker can
-	// find this message's token inside its own range of the document.
-	if (FMessageContextManager)
-	{
-		QTextBrowser *browser = qobject_cast<QTextBrowser *>(AWidget);
-		MessageDocumentContext context;
-		if (FMessageContextManager->beginMessageContext(browser->document(),context))
-		{
-			context.messageId = AOptions.messageId;
-			for (QHash<QString, MessageDocumentContext>::iterator it=FMarkContexts.begin(); it!=FMarkContexts.end(); )
-			{
-				if (!FMessageContextManager->isMessageContextValid(it.value()) || it.key()==AOptions.messageId)
-					it = FMarkContexts.erase(it);
-				else
-					++it;
-			}
-			while (FMarkContexts.count() >= 2000)
-				FMarkContexts.remove(FMarkContexts.constBegin().key());
-			FMarkContexts.insert(AOptions.messageId,context);
-		}
-	}
-
-	if (AOptions.displayedState == IMessageStore::Displayed)
-	{
-		QPointer<QWidget> widget = AWidget;
-		QString messageId = AOptions.messageId;
-		QTimer::singleShot(0,this,[this,widget,messageId]() {
-			QTextBrowser *browser = qobject_cast<QTextBrowser *>(widget.data());
-			if (browser != NULL)
-				patchDisplayedMarker(browser,messageId);
-		});
-		FPatchedDisplayed.insert(AOptions.messageId);
-	}
-	return messageMarkerToken(AOptions.messageId);
+	return AOptions.displayedState==IMessageStore::Displayed
+		? QString("<span class=\"%1\">&#10004;</span>").arg(MSMC_MARK_DISPLAYED)
+		: QString();
 }
 
 bool MessageChatMarkers::isEnabled() const
@@ -425,40 +368,22 @@ void MessageChatMarkers::showDisplayedMarker(const Jid &AStreamJid, const QStrin
 		return;
 	}
 
-	QTextBrowser *browser = qobject_cast<QTextBrowser *>(window->viewWidget()->styleWidget());
-	if (browser == NULL)
+	IMessageViewDocumentProvider *provider =
+		qobject_cast<IMessageViewDocumentProvider *>(window->viewWidget()->styleWidget());
+	if (provider!=NULL)
 	{
-		// Not a document-based style (e.g. a web view engine): display the
-		// confirmation as a plain status line.
-		IMessageStyleContentOptions options;
-		options.kind = IMessageStyleContentOptions::KindStatus;
-		options.direction = IMessageStyleContentOptions::DirectionOut;
-		options.time = QDateTime::currentDateTime();
-		QString html = QString("<span style=\"color:#1e8e3e;font-weight:bold;\">&#10004;&#10004;</span>&nbsp;<span>%1</span>")
-			.arg(tr("Displayed").toHtmlEscaped());
-		window->viewWidget()->appendHtml(html,options);
-		return;
-	}
-
-	// Only the rows which are now displayed and have a visible token get a
-	// glyph; an id painted earlier (an older version of a correction whose
-	// token was kept in the document) must not be painted a second time.
-	QSet<QString> displayedIds;
-	if (FMessageStore != NULL)
-	{
-		const QList<IMessageStoreRecord> rows =
-			FMessageStore->loadMessages(AStreamJid,AContactJid,QDateTime(),1000);
-		for (const IMessageStoreRecord &row : rows)
-			if (row.displayedState == IMessageStore::Displayed)
-				displayedIds.insert(row.stanzaId);
-	}
-	for (const QString &id : FMarkContexts.keys())
-	{
-		if (displayedIds.contains(id) && !FPatchedDisplayed.contains(id))
+		// A displayed marker is cumulative: update every row of this chat that
+		// the store now considers displayed, not just the referenced one.
+		if (FMessageStore != NULL)
 		{
-			patchDisplayedMarker(browser,id);
-			FPatchedDisplayed.insert(id);
+			const QList<IMessageStoreRecord> rows =
+				FMessageStore->loadMessages(AStreamJid,AContactJid,QDateTime(),1000);
+			for (const IMessageStoreRecord &row : rows)
+				if (row.displayedState == IMessageStore::Displayed)
+					provider->updateMessageMarks(row.stanzaId,-1,IMessageStore::Displayed);
 		}
+		else
+			provider->updateMessageMarks(AMessageId,-1,IMessageStore::Displayed);
 	}
 }
 
@@ -542,28 +467,4 @@ QString MessageChatMarkers::chatKey(const Jid &AStreamJid, const Jid &AContactJi
 	return AStreamJid.pBare()+"\n"+AContactJid.pBare();
 }
 
-bool MessageChatMarkers::findMarkerToken(QTextBrowser *ABrowser, const QString &AMessageId,
-	const QString &AToken, QTextCursor &AFound) const
-{
-	if (ABrowser==NULL)
-		return false;
-	return findMessageToken(ABrowser->document(),FMessageContextManager,
-		FMarkContexts.value(AMessageId),AToken,AFound);
-}
-
-void MessageChatMarkers::patchDisplayedMarker(QTextBrowser *ABrowser, const QString &AMessageId) const
-{
-	if (ABrowser==NULL || AMessageId.isEmpty())
-		return;
-
-	// The token is only six zero-width characters: in a long chat it can
-	// collide with an older message, so restrict the search to this one.
-	QTextCursor found;
-	if (!findMarkerToken(ABrowser,AMessageId,messageMarkerToken(AMessageId),found))
-		return;
-
-	// Placed right after the delivery check of the receipts plugin so both
-	// marks read as a single "double check" pair.
-	found.insertHtml(QString("<span class=\"%1\">&#10004;</span>").arg(MSMC_MARK_DISPLAYED));
-}
 

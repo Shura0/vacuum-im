@@ -20,6 +20,7 @@
 #include <utils/options.h>
 
 class QTextBrowser;
+class QWidget;
 class Menu;
 class IMultiUserChatManager;
 class IMultiUserChatWindow;
@@ -83,13 +84,6 @@ protected:
 		QHash<QString, QStringList> senders; // sender id -> reactions of that sender
 		QStringList emojiOrder;              // first seen order, keeps the summary stable
 	};
-	struct ReactionAnchor
-	{
-		QPointer<QTextBrowser> browser;
-		QString messageId;
-		QString token;
-		bool outgoing;
-	};
 	struct PendingSend
 	{
 		QString chatKey;
@@ -111,11 +105,8 @@ protected:
 	// Style document binding
 	IMessageWindow *windowForStyleWidget(QWidget *AStyleWidget) const;
 	QString chatKeyForStyleWidget(QWidget *AStyleWidget) const;
-	QString newAnchorToken();
-	void pruneAnchors();
-	void patchReactions(QTextBrowser *ABrowser, const QString &AMessageId, const QString &AChatKey, const QString &AOwnSenderId);
+	void refreshOrPatch(IMessageWindow *AWindow, const QString &AMessageId, const QString &AChatKey);
 	void patchChat(const Jid &AStreamJid, const Jid &AContactJid, const QString &AMessageId);
-	void refreshOpenWindows();
 	// Message view: reactions of the user
 	IMessageWindow *windowForViewWidget(IMessageViewWidget *AWidget) const;
 	IMessageWindow *findWindowForPage(QWidget *APage) const;
@@ -156,11 +147,9 @@ private:
 	IOptionsManager *FOptionsManager;
 private:
 	bool FStateLoaded;
-	quint64 FTokenSeed;
 	QHash<QString, QHash<QString, MessageEntry> > FReactions;
 	QHash<QString, QHash<QString, QString> > FAliases;
 	QHash<QString, PendingSend> FPendingSends;
-	QList<ReactionAnchor> FAnchors;
 	QStringList FRecent;
 	QPointer<QWidget> FMenuWindow;
 	QString FMenuMessageId;

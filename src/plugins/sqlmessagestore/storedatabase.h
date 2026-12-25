@@ -40,6 +40,10 @@ public:
 	void close();
 	bool isReady() const;
 	bool fts5Available() const;
+	bool legacyMarksMigrated() const;
+	void setLegacyMarksMigrated();
+	bool storeCleaned() const;
+	void setStoreCleaned();
 
 	// The plaintext notices other clients archive in place of the text of an
 	// encrypted message. The store keeps the peer text only, so these are never

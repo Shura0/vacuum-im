@@ -16,7 +16,6 @@
 #include <interfaces/istanzaprocessor.h>
 #include <interfaces/iservicediscovery.h>
 #include <interfaces/imessagewidgets.h>
-#include <interfaces/imessagedocumentcontext.h>
 #include <interfaces/ioptionsmanager.h>
 #include <utils/message.h>
 #include <utils/stanza.h>
@@ -24,6 +23,7 @@
 #define MESSAGECHATMARKERS_UUID "{EE444EB7-4046-4986-9EEB-1553D7439C7A}"
 
 class QTextBrowser;
+class QWidget;
 
 // XEP-0333 Chat Markers (Displayed Markers) for one-to-one chats.
 //
@@ -75,9 +75,6 @@ protected:
 	void flushDisplayedMarkers(IMessageChatWindow *AWindow);
 	bool isChatWindowDisplayed(IMessageChatWindow *AWindow) const;
 	IMessageChatWindow *findChatWindow(QWidget *AStyleWidget) const;
-	void patchDisplayedMarker(QTextBrowser *ABrowser, const QString &AMessageId) const;
-	bool findMarkerToken(QTextBrowser *ABrowser, const QString &AMessageId,
-		const QString &AToken, QTextCursor &AFound) const;
 	static QString chatKey(const Jid &AStreamJid, const Jid &AContactJid);
 protected slots:
 	void onChatWindowCreated(IMessageChatWindow *AWindow);
@@ -90,16 +87,10 @@ private:
 	IServiceDiscovery *FDiscovery;
 	IMessageProcessor *FMessageProcessor;
 	IMessageWidgets *FMessageWidgets;
-	IMessageDocumentContextManager *FMessageContextManager;
 	IMessageStore *FMessageStore;
 	IOptionsManager *FOptionsManager;
 private:
 	mutable QSet<QString> FRequestedDisco;
-	// Document context of each rendered message with a marker token, so a
-	// late displayed marker only patches this message, not a colliding one.
-	QHash<QString, MessageDocumentContext> FMarkContexts;
-	// Messages whose displayed glyph was already inserted in this session.
-	QSet<QString> FPatchedDisplayed;
 	// Live hint only: the store row may still be in the writer queue when a
 	// markable stanza arrives. The store is authoritative after a restart.
 	QHash<QString, QString> FPendingHints;
