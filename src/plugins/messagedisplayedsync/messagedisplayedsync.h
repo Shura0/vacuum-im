@@ -14,6 +14,7 @@
 #include <interfaces/ioptionsmanager.h>
 #include <interfaces/istanzaprocessor.h>
 #include <interfaces/imessagearchiver.h>
+#include <interfaces/imessagestore.h>
 #include <interfaces/ixmppstreammanager.h>
 #include <interfaces/ipepmanager.h>
 #include <utils/jid.h>
@@ -101,7 +102,9 @@ protected:
 protected:
 	bool isEnabled() const;
 	DiscoSupport publishOptionsSupport(const Jid &AStreamJid);
-	void recordStanzaId(const Jid &AStreamJid, const Jid &AContactJid, const QString &AStanzaId, const QDateTime &ATime);
+	// The candidate stanza id is the read watermark of the store, not a
+	// parallel collection of ids in this plugin's state file.
+	void refreshStanzaId(const Jid &AStreamJid, const Jid &AContactJid);
 	void schedulePublish(const Jid &AStreamJid, const Jid &AContactJid);
 	void publishDisplayedState(const QString &AChatKey);
 	bool sendDisplayedState(const QString &AChatKey, const ChatState &AState);
@@ -141,6 +144,7 @@ private:
 	IMessageArchiver *FArchiver;
 	IXmppStreamManager *FStreamManager;
 	IPEPManager *FPEPManager;
+	IMessageStore *FMessageStore;
 private:
 	bool FStateLoaded;
 	int FPEPHandleId;

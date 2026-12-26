@@ -18,7 +18,7 @@
 
 #define MESSAGECORRECT_UUID "{58E83C93-1B79-4B28-9666-1F28C7E9B0A2}"
 
-class QTextBrowser;
+class QWidget;
 
 
 // XEP-0308 Last Message Correction for one-to-one chats.
@@ -29,35 +29,10 @@ class QTextBrowser;
 // the last shown version of that message, and the receiver must replace
 // the text of the original message instead of showing another message.
 //
-// Every content appended by a document-based message style (a QTextBrowser
-// view) is marked with invisible per-content pins. When a correction is
-// appended to the end of a chat view, its whole content block is moved to
-// the place of the old message body, so the conversation keeps a single
-// message per id with a small "edited" note. If the original message is
-// not visible (no window open, cleared view, a non-document style) the
-// correction falls back to the regular display as a separate message.
 struct OutgoingRecord
 {
 	QString messageId;
 	QString body;
-};
-
-// A content block appended to a document-based chat view. An invisible
-// token after the content html pins the end of the block, so the block
-// (between the previous block end and this token) can be located and
-// replaced later.
-struct ContentSlot
-{
-	QString endToken;
-	QString originalId;
-	QString latestId;
-};
-
-// All content blocks appended to a single style widget in display order.
-struct ContentTrace
-{
-	QPointer<QWidget> widget;
-	QList<ContentSlot> slotList;
 };
 
 class MessageCorrect :
@@ -103,12 +78,6 @@ protected: // editing outgoing messages
 	bool startMessageEditing(IMessageEditWidget *AEditor, const QString &AChatKey);
 	void cancelMessageEditing(IMessageEditWidget *AEditor, const QString &AChatKey);
 	void setEditorCorrectionMode(IMessageEditWidget *AEditor, bool AOn);
-	QStringList rescuedMarkerTokens(QTextCursor &ARemoveCursor, QWidget *AStyleWidget, const QString &ANewMessageId) const;
-protected: // displayed content slots
-	ContentTrace *findContentTrace(QWidget *AWidget);
-	void pruneContentTraces();
-	QString registerContentSlot(QTextBrowser *ABrowser, const QString &AMessageId, const QString &AReplacesId);
-	bool patchCorrectedMessage(QTextBrowser *ABrowser, ContentTrace *ATrace, const QString &AMessageId);
 protected slots:
 	void onChatWindowCreated(IMessageChatWindow *AWindow);
 	void onEditorKeyEvent(QKeyEvent *AKeyEvent, bool &AHook);
@@ -134,9 +103,6 @@ private:
 	// Message id -> the plain text body shown for that message version.
 	QHash<QString, QString> FMessageBodies;
 	QList<QString> FMessageBodiesOrder;
-	// Seeds of the invisible tokens inserted into style documents.
-	quint64 FTokenCounter;
-	QList<ContentTrace *> FContentTraces;
 };
 
 #endif // MESSAGECORRECT_H

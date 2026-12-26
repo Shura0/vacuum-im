@@ -3,11 +3,16 @@
 
 #include <QList>
 #include <QObject>
+#include <QPointer>
 #include <QTimer>
 #include <QNetworkAccessManager>
 #include <interfaces/imessagestylemanager.h>
+#include <interfaces/imessageliststyle.h>
+#include <interfaces/imessageviewdocumentprovider.h>
 #include <interfaces/imessagewidgets.h>
 #include "styleviewer.h"
+
+class MessageListView;
 
 //Message Style Info Values
 #define MSIV_NAME                           "Name"
@@ -67,10 +72,11 @@ class IMessageDocumentContextManager;
 
 class SimpleMessageStyle :
 	public QObject,
-	public IMessageStyle
+	public IMessageStyle,
+	public IMessageListStyle
 {
 	Q_OBJECT;
-	Q_INTERFACES(IMessageStyle);
+	Q_INTERFACES(IMessageStyle IMessageListStyle);
 public:
 	struct ContentItem {
 		int size;
@@ -105,6 +111,25 @@ public:
 	virtual QTextDocumentFragment textFragmentAt(QWidget *AWidget, const QPoint &APosition) const;
 	virtual bool changeOptions(QWidget *AWidget, const IMessageStyleOptions &AOptions, bool AClear = true);
 	virtual bool appendContent(QWidget *AWidget, const QString &AHtml, const IMessageStyleContentOptions &AOptions);
+	// Per-message view: render one message into its own document. APrevious is
+	// the preceding row's options (for the consecutive-message template), the
+	// host widget may be NULL (style handlers then contribute no marks).
+	QTextDocument *renderMessageDocument(const QString &AHtml,
+		const IMessageStyleContentOptions &AOptions,
+		const QMap<QString, QVariant> &AStyleOptions,
+		const IMessageStyleContentOptions *APrevious,
+		QWidget *AHost, int AWidth,
+		int *ABodyStart = nullptr, int *ABodyEnd = nullptr);
+	//IMessageListStyle (experimental per-message view)
+	virtual QWidget *createMessageListWidget(const IMessageStyleOptions &AOptions, QWidget *AParent);
+	virtual bool appendMessageToList(QWidget *AWidget, const QString &AHtml,
+		const IMessageStyleContentOptions &AOptions);
+	virtual bool appendCorrectionToList(QWidget *AWidget, const QString &AReplaceId,
+		const QString &AHtml, const IMessageStyleContentOptions &AOptions);
+	virtual void clearMessageList(QWidget *AWidget);
+	virtual QTextDocumentFragment messageListSelection(QWidget *AWidget) const;
+	virtual QTextCharFormat messageListFormatAt(QWidget *AWidget, const QPoint &APosition) const;
+	virtual QTextDocumentFragment messageListFragmentAt(QWidget *AWidget, const QPoint &APosition) const;
 	//ISimpleMessageStyle
 	virtual QMap<QString, QVariant> infoValues() const;
 	virtual QList<QString> variants() const;
@@ -127,6 +152,7 @@ protected:
 	QString makeStyleTemplate() const;
 	void fillStyleKeywords(QString &AHtml, const IMessageStyleOptions &AOptions) const;
 	void setVariant(StyleViewer *AView, const QString  &AVariant);
+	QString variantStyleSheet(const QString &AVariant) const;
 	void keepViewAtBottom(StyleViewer *AView);
 	void trackViewScroll(StyleViewer *AView, int AValue);
 protected:
@@ -164,6 +190,9 @@ private:
 	QList<QString> FSenderColors;
 	QMap<QString, QVariant> FInfo;
 	QMap<QWidget *, WidgetStatus> FWidgetStatus;
+	// Per-message list views which use this style: they keep it from being
+	// collected by SimpleMessageStyleEngine::onClearEmptyStyles().
+	QList< QPointer<MessageListView> > FListWidgets;
 	QNetworkAccessManager *FNetworkAccessManager;
 	IMessageWidgets *FMessageWidgets;
 private:

@@ -4,6 +4,11 @@
 #include <QThread>
 #include <QDir>
 #include <QDomElement>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
 #include <QTimer>
 #include <QUuid>
 #include <QVariantList>
@@ -36,6 +41,7 @@ SqlMessageStore::SqlMessageStore()
 	FPluginManager = NULL;
 	FArchiver = NULL;
 	FOptionsManager = NULL;
+	FMarksMigrated = false;
 	FStore = new StoreDatabase(this);
 	connect(FStore,SIGNAL(readyChanged(bool)),SLOT(onStoreReadyChanged(bool)));
 	FWriteTimer.setSingleShot(true);
@@ -468,6 +474,12 @@ Message SqlMessageStore::recordToMessage(const IMessageStoreRecord &ARecord) con
 	// sorting by the id string silently reverses them.
 	if (ARecord.rowId > 0)
 		message.setData(MDR_MESSAGE_STORE_ROW_ID,ARecord.rowId);
+	// The delivery/display marks are row state, not stanza elements: history
+	// renders them from these roles instead of the plugins' old JSON files.
+	if (ARecord.receiptState > 0)
+		message.setData(MDR_MESSAGE_RECEIPT_STATE,ARecord.receiptState);
+	if (ARecord.displayedState > 0)
+		message.setData(MDR_MESSAGE_DISPLAYED_STATE,ARecord.displayedState);
 	// The OMEMO style handler restores the mark of replayed history from its
 	// <omemo status> marker (the file archive keeps it inside the stored
 	// stanza), so re-attach it here: without it a restored encrypted message
@@ -549,6 +561,41 @@ bool SqlMessageStore::findMessageByTime(const Jid &AStreamJid, const Jid &AConta
 	waitWrites();
 	ARecord = FStore->findMessageByTime(AStreamJid, AContactJid, AServerSeconds);
 	return ARecord.rowId > 0 && !ARecord.body.isEmpty();
+}
+
+bool SqlMessageStore::setMessageReceipt(const Jid &AStreamJid, const Jid &AContactJid,
+	const QString &AStanzaId, int AState, const QDateTime &ATime)
+{
+	if (!FStore->isReady() || AStanzaId.isEmpty())
+		return false;
+	// The row may still be in the writer queue when a receipt arrives.
+	waitWrites();
+	return FStore->setMessageReceipt(AStreamJid,AContactJid,AStanzaId,AState,ATime.toSecsSinceEpoch());
+}
+
+bool SqlMessageStore::setMessageDisplayed(const Jid &AStreamJid, const Jid &AContactJid,
+	const QString &AStanzaId, int AState, const QDateTime &ATime)
+{
+	if (!FStore->isReady() || AStanzaId.isEmpty())
+		return false;
+	waitWrites();
+	return FStore->setMessageDisplayed(AStreamJid,AContactJid,AStanzaId,AState,ATime.toSecsSinceEpoch());
+}
+
+QString SqlMessageStore::pendingMarkerId(const Jid &AStreamJid, const Jid &AWith)
+{
+	if (!FStore->isReady())
+		return QString();
+	waitWrites();
+	return FStore->pendingMarkerId(AStreamJid,AWith);
+}
+
+QString SqlMessageStore::lastDisplayedStanzaId(const Jid &AStreamJid, const Jid &AWith)
+{
+	if (!FStore->isReady())
+		return QString();
+	waitWrites();
+	return FStore->lastDisplayedStanzaId(AStreamJid,AWith);
 }
 
 QList<IMessageStoreRange> SqlMessageStore::loadRanges(const Jid &AStreamJid, const Jid &AWith)
@@ -634,6 +681,24 @@ bool SqlMessageStore::makeRecord(IMessageStoreRecord &ARecord, const Jid &AStrea
 		ARecord.stanzaId = AMessage.id();
 	else if (!stanzaId.isNull())
 		ARecord.stanzaId = stanzaId.attribute("id");
+	// XEP-0359 ids stamped by our own server are the identity XEP-0490
+	// publishes; keep them separately from the origin id above.
+	if (!stanzaId.isNull() && stanzaId.attribute("by")==AStreamJid.bare())
+		ARecord.serverStanzaId = stanzaId.attribute("id");
+
+	// The editors add these elements before an outgoing stanza is archived, so
+	// the row is born with the correct mark state. Incoming markable messages
+	// get the "seen" state; a displayed marker upgrades it to cumulative later.
+	if (!AMessage.stanza().firstElement("request",NS_MESSAGE_RECEIPTS).isNull())
+	{
+		ARecord.receiptState = IMessageStore::ReceiptRequested;
+		ARecord.receiptTime = ARecord.serverTime.toSecsSinceEpoch();
+	}
+	if (!AMessage.stanza().firstElement("markable",NS_MESSAGE_MARKERS).isNull())
+	{
+		ARecord.displayedState = IMessageStore::DisplayMarkable;
+		ARecord.displayedTime = ARecord.serverTime.toSecsSinceEpoch();
+	}
 	// MAM replays carry the archive id in a data role (set by MamArchive), the
 	// only place the <result id=...> wrapper is visible. It also gives the
 	// dedup index a second, server-side identity for the same message.
@@ -680,6 +745,62 @@ void SqlMessageStore::onStoreReadyChanged(bool AReady)
 		waitWrites();   // never leave queued rows behind when the DB closes
 	emit readyChanged(AReady);
 	if (AReady)
+	{
+		migrateMarkStates();
 		emit capabilitiesChanged(Jid::null);
+	}
+}
+
+void SqlMessageStore::migrateMarkStates()
+{
+	if (FMarksMigrated || FStore==NULL || FStore->legacyMarksMigrated())
+		return;
+	FMarksMigrated = true;
+	QString dir = Options::filesPath();
+	if (dir.isEmpty() && FPluginManager != NULL)
+		dir = FPluginManager->homePath();
+	if (dir.isEmpty())
+		return;
+
+	const QString files[] = { QStringLiteral("messagereceipts.state"),
+		QStringLiteral("messagechatmarkers.state") };
+	for (const QString &file : files)
+	{
+		QFile state(dir+"/"+file);
+		if (!state.open(QIODevice::ReadOnly))
+			continue;
+		QJsonParseError error;
+		const QJsonDocument doc = QJsonDocument::fromJson(state.readAll(),&error);
+		if (error.error != QJsonParseError::NoError || !doc.isObject())
+		{
+			LOG_WARNING(QString("Failed to parse %1 for mark migration: %2").arg(file,error.errorString()));
+			continue;
+		}
+		const bool receipts = file == QStringLiteral("messagereceipts.state");
+		int migrated = 0;
+		foreach (const QJsonValue &value, doc.object().value(QStringLiteral("messages")).toArray())
+		{
+			const QJsonObject object = value.toObject();
+			const QString messageId = object.value(QStringLiteral("id")).toString();
+			const QStringList key = object.value(QStringLiteral("chat")).toString().split('\n');
+			if (messageId.isEmpty() || key.count() != 2)
+				continue;
+			// Both plugins used 0 for pending/requested and 1 for confirmed.
+			const bool confirmed = object.value(QStringLiteral("state")).toInt() != 0;
+			const qint64 seconds = (qint64)object.value(QStringLiteral("time")).toDouble();
+			const QDateTime when = QDateTime::fromSecsSinceEpoch(seconds>0 ? seconds
+				: QDateTime::currentSecsSinceEpoch());
+			const Jid stream(key.at(0)), contact(key.at(1));
+			const bool applied = receipts
+				? setMessageReceipt(stream,contact,messageId,
+					confirmed ? IMessageStore::ReceiptDelivered : IMessageStore::ReceiptRequested,when)
+				: setMessageDisplayed(stream,contact,messageId,
+					confirmed ? IMessageStore::Displayed : IMessageStore::DisplayMarkable,when);
+			if (applied)
+				migrated++;
+		}
+		LOG_INFO(QString("Message store: migrated %1 marks from %2").arg(migrated).arg(file));
+	}
+	FStore->setLegacyMarksMigrated();
 }
 

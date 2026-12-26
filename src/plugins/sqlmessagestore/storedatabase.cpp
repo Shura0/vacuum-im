@@ -7,7 +7,7 @@
 #include <QTimer>
 #include <utils/logger.h>
 
-#define STORE_SCHEMA_VERSION                    5
+#define STORE_SCHEMA_VERSION                    6
 
 // Coverage windows further apart than this are not folded into one range row:
 // a single row would claim messages the archive never delivered.
@@ -164,6 +164,11 @@ bool StoreDatabase::createSchema()
 			" source INTEGER NOT NULL DEFAULT 0,"
 			" hidden INTEGER NOT NULL DEFAULT 0,"
 			" is_note INTEGER NOT NULL DEFAULT 0,"
+			" receipt_state INTEGER NOT NULL DEFAULT 0,"
+			" receipt_time INTEGER NOT NULL DEFAULT 0,"
+			" displayed_state INTEGER NOT NULL DEFAULT 0,"
+			" displayed_time INTEGER NOT NULL DEFAULT 0,"
+			" server_stanza_id TEXT,"
 			" added INTEGER NOT NULL"
 			")") ||
 			!schema.exec("CREATE UNIQUE INDEX IF NOT EXISTS message_stanza_uidx ON message(account,contact,stanza_id) WHERE stanza_id IS NOT NULL AND stanza_id<>''") ||
@@ -267,6 +272,57 @@ bool StoreDatabase::createSchema()
 			return false;
 		}
 	}
+	if (currentVersion < 6)
+	{
+		// v6: the delivery/display marks move out of the per-plugin JSON files
+		// into the message row, together with the server's XEP-0359 stanza id.
+		// Derive the missing columns from PRAGMA table_info rather than from the
+		// version stamp: ALTER on a column a partial migration already added
+		// would fail on every subsequent start.
+		QStringList columns;
+		QSqlQuery tableInfo(db);
+		if (tableInfo.exec("PRAGMA table_info(message)"))
+			while (tableInfo.next())
+				columns << tableInfo.value(1).toString();
+		QList<QPair<QString,QString> > additions;
+		additions << qMakePair(QStringLiteral("receipt_state"),
+			QStringLiteral("ALTER TABLE message ADD COLUMN receipt_state INTEGER NOT NULL DEFAULT 0"));
+		additions << qMakePair(QStringLiteral("receipt_time"),
+			QStringLiteral("ALTER TABLE message ADD COLUMN receipt_time INTEGER NOT NULL DEFAULT 0"));
+		additions << qMakePair(QStringLiteral("displayed_state"),
+			QStringLiteral("ALTER TABLE message ADD COLUMN displayed_state INTEGER NOT NULL DEFAULT 0"));
+		additions << qMakePair(QStringLiteral("displayed_time"),
+			QStringLiteral("ALTER TABLE message ADD COLUMN displayed_time INTEGER NOT NULL DEFAULT 0"));
+		additions << qMakePair(QStringLiteral("server_stanza_id"),
+			QStringLiteral("ALTER TABLE message ADD COLUMN server_stanza_id TEXT"));
+		bool needed = false;
+		for (const QPair<QString,QString> &addition : additions)
+			if (!columns.contains(addition.first))
+				needed = true;
+		if (needed)
+		{
+			if (!db.transaction())
+			{
+				REPORT_ERROR(QString("Failed to start the v6 message store migration: %1").arg(db.lastError().text()));
+				return false;
+			}
+			for (const QPair<QString,QString> &addition : additions)
+			{
+				if (!columns.contains(addition.first) && !schema.exec(addition.second))
+				{
+					db.rollback();
+					REPORT_ERROR(QString("Failed to migrate message store to v6: %1").arg(schema.lastError().text()));
+					return false;
+				}
+			}
+			if (!schema.exec(QString("PRAGMA user_version=%1").arg(STORE_SCHEMA_VERSION)) || !db.commit())
+			{
+				db.rollback();
+				REPORT_ERROR(QString("Failed to stamp the v6 message store migration: %1").arg(schema.lastError().text()));
+				return false;
+			}
+		}
+	}
 	if (!schema.exec(QString("PRAGMA user_version=%1").arg(STORE_SCHEMA_VERSION)))
 	{
 		REPORT_ERROR(QString("Failed to set message store schema version: %1").arg(schema.lastError().text()));
@@ -279,33 +335,40 @@ bool StoreDatabase::createSchema()
 	schema.exec("CREATE INDEX IF NOT EXISTS message_server_lookup_idx ON message(account,server_id)");
 	schema.exec("CREATE INDEX IF NOT EXISTS message_payload_lookup_idx ON message(account,payload_key)");
 
-	// Corrections were stored several times: live, MAM replays and successive
-	// edit versions of the same target. First drop archive copies of a body we
-	// already have live; then keep only the newest visible edit per target.
-	schema.exec(
-		"UPDATE message SET hidden=1 WHERE hidden=0 AND replaces_stanza_id<>'' AND source<>0"
-		" AND EXISTS (SELECT 1 FROM message p WHERE p.hidden=0 AND p.account=message.account"
-		"  AND p.contact=message.contact AND p.replaces_stanza_id=message.replaces_stanza_id"
-		"  AND p.body=message.body AND p.source=0)");
-	schema.exec(
-		"UPDATE message SET hidden=1 WHERE hidden=0 AND replaces_stanza_id<>'' AND id NOT IN ("
-		" SELECT MAX(id) FROM message WHERE hidden=0 AND replaces_stanza_id<>''"
-		" GROUP BY account,contact,replaces_stanza_id)");
-	// An archived OMEMO notice stored before the writer refused them: never content.
-	purgeOmemoPlaceholders();
-	// A plain MAM replay stored before this check existed: keep the earliest
-	// copy (the live one) and hide later duplicates with the same content.
-	schema.exec(
-		"UPDATE message SET hidden=1 WHERE hidden=0 AND IFNULL(replaces_stanza_id,'')='' AND body<>''"
-		" AND EXISTS (SELECT 1 FROM message p WHERE p.account=message.account"
-		"  AND p.contact=message.contact AND p.direction=message.direction"
-		"  AND p.body=message.body AND ABS(p.server_time-message.server_time)<=2"
-		"  AND p.id<message.id)");
-	// ...but a duplicate whose sibling knows the message was OMEMO must yield to it:
-	// the mark of a served row is taken from the row itself, so keeping the
-	// marker-less copy renders an encrypted message as the red open padlock.
-	collapsePlainDuplicates();
-	ensureVisibleCorrections();
+	// One-time data cleanups for databases written by earlier builds; they
+	// scan the whole message table, so never repeat them on every open.
+	if (!storeCleaned())
+	{
+		// Corrections were stored several times: live, MAM replays and successive
+		// edit versions of the same target. First drop archive copies of a body we
+		// already have live; then keep only the newest visible edit per target.
+		schema.exec(
+			"UPDATE message SET hidden=1 WHERE hidden=0 AND replaces_stanza_id<>'' AND source<>0"
+			" AND EXISTS (SELECT 1 FROM message p WHERE p.hidden=0 AND p.account=message.account"
+			"  AND p.contact=message.contact AND p.replaces_stanza_id=message.replaces_stanza_id"
+			"  AND p.body=message.body AND p.source=0)");
+		schema.exec(
+			"UPDATE message SET hidden=1 WHERE hidden=0 AND replaces_stanza_id<>'' AND id NOT IN ("
+			" SELECT MAX(id) FROM message WHERE hidden=0 AND replaces_stanza_id<>''"
+			" GROUP BY account,contact,replaces_stanza_id)");
+		// An archived OMEMO notice stored before the writer refused them: never content.
+		purgeOmemoPlaceholders();
+		// A plain MAM replay stored before this check existed: keep the earliest
+		// copy (the live one) and hide later duplicates with the same content.
+		schema.exec(
+			"UPDATE message SET hidden=1 WHERE hidden=0 AND IFNULL(replaces_stanza_id,'')='' AND body<>''"
+			" AND EXISTS (SELECT 1 FROM message p WHERE p.account=message.account"
+			"  AND p.contact=message.contact AND p.direction=message.direction"
+			"  AND p.body=message.body AND ABS(p.server_time-message.server_time)<=2"
+			"  AND p.hidden=0 AND p.id<message.id)");
+		// ...but a duplicate whose sibling knows the message was OMEMO must yield to it:
+		// the mark of a served row is taken from the row itself, so keeping the
+		// marker-less copy renders an encrypted message as the red open padlock.
+		collapsePlainDuplicates();
+		ensureVisibleCorrections();
+
+		setStoreCleaned();
+	}
 
 	FReady = true;
 	emit readyChanged(true);
@@ -502,6 +565,7 @@ void StoreDatabase::collapsePlainDuplicates()
 		QSqlQuery keeper(db);
 		keeper.prepare("SELECT id FROM message WHERE account=:a AND contact=:c AND direction=:d"
 			" AND body=:b AND ABS(server_time-:t)<=2 AND encryption>0"
+			" AND IFNULL(replaces_stanza_id,'')=''"
 			" ORDER BY (source=0) DESC, id ASC LIMIT 1");
 		keeper.bindValue(":a",groups.value(0));
 		keeper.bindValue(":c",groups.value(1));
@@ -548,6 +612,65 @@ void StoreDatabase::applyEncryptionInfo(qint64 ARowId, const IMessageStoreRecord
 	upgrade.bindValue(":id",ARowId);
 	if (!upgrade.exec())
 		LOG_ERROR(QString("Failed to store the OMEMO state of a re-delivered message: %1").arg(upgrade.lastError().text()));
+}
+
+// The same "informed copy wins" rule as above, for the delivery/display marks
+// that used to live in side JSON files. MAX() keeps a late plain replay from
+// downgrading a row whose receipt or displayed marker already arrived.
+void StoreDatabase::applyMarkInfo(qint64 ARowId, const IMessageStoreRecord &ARecord)
+{
+	if (ARecord.receiptState<=0 && ARecord.displayedState<=0 && ARecord.serverStanzaId.isEmpty())
+		return;
+	QSqlQuery upgrade(database());
+	upgrade.prepare("UPDATE message SET"
+		" receipt_state=MAX(receipt_state,:receipt_state),"
+		" receipt_time=CASE WHEN :receipt_state>receipt_state THEN :receipt_time ELSE receipt_time END,"
+		" displayed_state=MAX(displayed_state,:displayed_state),"
+		" displayed_time=CASE WHEN :displayed_state>displayed_state THEN :displayed_time ELSE displayed_time END,"
+		" server_stanza_id=CASE WHEN :sid<>'' THEN :sid ELSE server_stanza_id END"
+		" WHERE id=:id");
+	upgrade.bindValue(":receipt_state",ARecord.receiptState);
+	upgrade.bindValue(":receipt_time",ARecord.receiptTime);
+	upgrade.bindValue(":displayed_state",ARecord.displayedState);
+	upgrade.bindValue(":displayed_time",ARecord.displayedTime);
+	upgrade.bindValue(":sid",ARecord.serverStanzaId);
+	upgrade.bindValue(":id",ARowId);
+	if (!upgrade.exec())
+		LOG_ERROR(QString("Failed to store the marks of a re-delivered message: %1").arg(upgrade.lastError().text()));
+}
+
+bool StoreDatabase::legacyMarksMigrated() const
+{
+	QSqlQuery query(database());
+	if (!query.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS store_meta(key TEXT PRIMARY KEY, value TEXT)")))
+		return false;
+	if (!query.exec(QStringLiteral("SELECT value FROM store_meta WHERE key='legacy_marks_migrated'")))
+		return false;
+	return query.next();
+}
+
+void StoreDatabase::setLegacyMarksMigrated()
+{
+	QSqlQuery query(database());
+	if (!query.exec(QStringLiteral("INSERT OR REPLACE INTO store_meta(key,value) VALUES('legacy_marks_migrated','1')")))
+		LOG_WARNING(QString("Failed to mark legacy marks as migrated: %1").arg(query.lastError().text()));
+}
+
+bool StoreDatabase::storeCleaned() const
+{
+	QSqlQuery query(database());
+	if (!query.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS store_meta(key TEXT PRIMARY KEY, value TEXT)")))
+		return false;
+	if (!query.exec(QStringLiteral("SELECT value FROM store_meta WHERE key='store_cleaned'")))
+		return false;
+	return query.next();
+}
+
+void StoreDatabase::setStoreCleaned()
+{
+	QSqlQuery query(database());
+	if (!query.exec(QStringLiteral("INSERT OR REPLACE INTO store_meta(key,value) VALUES('store_cleaned','1')")))
+		LOG_WARNING(QString("Failed to mark store as cleaned: %1").arg(query.lastError().text()));
 }
 
 bool StoreDatabase::detectFts5()
@@ -598,6 +721,7 @@ qint64 StoreDatabase::insertMessage(const IMessageStoreRecord &ARecord)
 			// encryption state of whichever copy knows it.
 			if (ARecord.encryption > 0 && replay.value(1).toInt() == IMessageStore::EncPlain)
 				applyEncryptionInfo(replay.value(0).toLongLong(),ARecord);
+			applyMarkInfo(replay.value(0).toLongLong(),ARecord);
 			return -1;
 		}
 	}
@@ -628,6 +752,7 @@ qint64 StoreDatabase::insertMessage(const IMessageStoreRecord &ARecord)
 			//rendered with the red "not encrypted" open padlock.
 			if (ARecord.encryption > 0 && same.value(1).toInt() == IMessageStore::EncPlain)
 				applyEncryptionInfo(same.value(0).toLongLong(),ARecord);
+			applyMarkInfo(same.value(0).toLongLong(),ARecord);
 			return -1; // the very same correction is already stored
 		}
 	}
@@ -676,9 +801,11 @@ qint64 StoreDatabase::insertMessage(const IMessageStoreRecord &ARecord)
 	insert.prepare(
 		"INSERT OR IGNORE INTO message"
 		" (account,contact,resource,direction,msg_type,server_time,local_time,edit_time,subject,body,thread_id,"
-		"  stanza_id,server_id,payload_key,replaces_stanza_id,replaces_server_id,encryption,sender_device,source,hidden,is_note,added)"
+		"  stanza_id,server_id,payload_key,replaces_stanza_id,replaces_server_id,encryption,sender_device,source,hidden,is_note,"
+		"  receipt_state,receipt_time,displayed_state,displayed_time,server_stanza_id,added)"
 		" VALUES (:account,:contact,:resource,:direction,:msg_type,:server_time,:local_time,:edit_time,:subject,:body,:thread_id,"
-		"  :stanza_id,:server_id,:payload_key,:replaces_stanza_id,:replaces_server_id,:encryption,:sender_device,:source,0,:is_note,:added)");
+		"  :stanza_id,:server_id,:payload_key,:replaces_stanza_id,:replaces_server_id,:encryption,:sender_device,:source,0,:is_note,"
+		"  :receipt_state,:receipt_time,:displayed_state,:displayed_time,:server_stanza_id,:added)");
 	insert.bindValue(":account",account);
 	insert.bindValue(":contact",contact);
 	insert.bindValue(":resource",ARecord.resource);
@@ -699,6 +826,11 @@ qint64 StoreDatabase::insertMessage(const IMessageStoreRecord &ARecord)
 	insert.bindValue(":sender_device",ARecord.senderDevice);
 	insert.bindValue(":source",ARecord.source);
 	insert.bindValue(":is_note",ARecord.isNote ? 1 : 0);
+	insert.bindValue(":receipt_state",ARecord.receiptState);
+	insert.bindValue(":receipt_time",ARecord.receiptTime);
+	insert.bindValue(":displayed_state",ARecord.displayedState);
+	insert.bindValue(":displayed_time",ARecord.displayedTime);
+	insert.bindValue(":server_stanza_id",ARecord.serverStanzaId);
 	insert.bindValue(":added",QDateTime::currentDateTime().toSecsSinceEpoch());
 	if (!insert.exec())
 	{
@@ -769,7 +901,8 @@ QList<IMessageStoreRecord> StoreDatabase::loadMessages(const Jid &AStreamJid, co
 	QSqlQuery query(database());
 	QString sql = QString(
 		"SELECT * FROM (SELECT id,account,contact,resource,direction,msg_type,server_time,local_time,subject,body,"
-		" thread_id,stanza_id,server_id,payload_key,replaces_stanza_id,replaces_server_id,encryption,sender_device,source,hidden,is_note,added"
+		" thread_id,stanza_id,server_id,payload_key,replaces_stanza_id,replaces_server_id,encryption,sender_device,source,hidden,is_note,"
+		" receipt_state,receipt_time,displayed_state,displayed_time,server_stanza_id,added"
 		" FROM message WHERE account=:account AND contact=:contact AND hidden=0 AND is_note=0");
 	if (ABefore.isValid())
 		sql.append(" AND server_time<=:before");
@@ -804,7 +937,8 @@ QList<IMessageStoreRecord> StoreDatabase::loadMessagesRange(const Jid &AStreamJi
 	QString sql = QString(
 		"SELECT * FROM (SELECT f.rowid AS id,m.account,m.contact,m.resource,m.direction,m.msg_type,"
 		" m.server_time,m.local_time,m.subject,m.body,m.thread_id,m.stanza_id,m.server_id,m.payload_key,"
-		" m.replaces_stanza_id,m.replaces_server_id,m.encryption,m.sender_device,m.source,m.hidden,m.is_note,m.added"
+		" m.replaces_stanza_id,m.replaces_server_id,m.encryption,m.sender_device,m.source,m.hidden,m.is_note,"
+		" m.receipt_state,m.receipt_time,m.displayed_state,m.displayed_time,m.server_stanza_id,m.added"
 		" FROM message_fts f JOIN message m ON m.id=f.rowid"
 		" WHERE message_fts MATCH :fts AND m.account=:account AND m.contact=:contact AND m.hidden=0 AND m.is_note=0");
 	if (AFrom.isValid())
@@ -982,6 +1116,11 @@ IMessageStoreRecord StoreDatabase::recordFromQuery(const QSqlQuery &AQuery)
 	record.senderDevice = AQuery.value("sender_device").toLongLong();
 	record.source = AQuery.value("source").toInt();
 	record.isNote = AQuery.value("is_note").toInt()==1;
+	record.receiptState = AQuery.value("receipt_state").toInt();
+	record.receiptTime = AQuery.value("receipt_time").toLongLong();
+	record.displayedState = AQuery.value("displayed_state").toInt();
+	record.displayedTime = AQuery.value("displayed_time").toLongLong();
+	record.serverStanzaId = rowText(AQuery,"server_stanza_id");
 	return record;
 }
 
@@ -1014,6 +1153,100 @@ IMessageStoreRecord StoreDatabase::findMessage(const Jid &AStreamJid, const Jid 
 	if (!query.exec() || !query.next())
 		return IMessageStoreRecord();
 	return recordFromQuery(query);
+}
+
+static qint64 findMarkRow(QSqlDatabase ADatabase, const QString &AAccount,
+	const QString &AContact, const QString &AId, qint64 *ATime = NULL)
+{
+	QSqlQuery query(ADatabase);
+	query.prepare("SELECT id,server_time FROM message WHERE account=:account AND contact=:contact"
+		" AND is_note=0 AND (stanza_id=:id OR server_id=:id) ORDER BY id DESC LIMIT 1");
+	query.bindValue(":account",AAccount);
+	query.bindValue(":contact",AContact);
+	query.bindValue(":id",AId);
+	if (!query.exec() || !query.next())
+		return -1;
+	if (ATime != NULL)
+		*ATime = query.value(1).toLongLong();
+	return query.value(0).toLongLong();
+}
+
+bool StoreDatabase::setMessageReceipt(const Jid &AStreamJid, const Jid &AContactJid,
+	const QString &AStanzaId, int AState, qint64 ATime)
+{
+	if (!FReady || !AStreamJid.isValid() || !AContactJid.isValid() || AStanzaId.isEmpty() || AState <= 0)
+		return false;
+	const qint64 rowId = findMarkRow(database(),AStreamJid.bare(),AContactJid.bare(),AStanzaId);
+	if (rowId < 0)
+		return false;
+	QSqlQuery update(database());
+	update.prepare("UPDATE message SET receipt_state=:state, receipt_time=:time"
+		" WHERE id=:id AND receipt_state<:state");
+	update.bindValue(":state",AState);
+	update.bindValue(":time",ATime);
+	update.bindValue(":id",rowId);
+	return update.exec() && update.numRowsAffected() > 0;
+}
+
+bool StoreDatabase::setMessageDisplayed(const Jid &AStreamJid, const Jid &AContactJid,
+	const QString &AStanzaId, int AState, qint64 ATime)
+{
+	if (!FReady || !AStreamJid.isValid() || !AContactJid.isValid() || AStanzaId.isEmpty() || AState <= 0)
+		return false;
+	qint64 targetTime = 0;
+	const qint64 rowId = findMarkRow(database(),AStreamJid.bare(),AContactJid.bare(),AStanzaId,&targetTime);
+	if (rowId < 0)
+		return false;
+
+	QString sql = "UPDATE message SET displayed_state=:state, displayed_time=:time WHERE id=:id AND displayed_state<:state";
+	if (AState >= IMessageStore::Displayed)
+	{
+		// XEP-0333 markers are cumulative: everything up to the referenced
+		// message is displayed. Use the store's own arrival order (rowId) for
+		// messages sharing a second, not the wall-clock records of the old
+		// per-plugin JSON files.
+		sql = "UPDATE message SET displayed_state=:state, displayed_time=:time"
+			" WHERE account=:account AND contact=:contact AND is_note=0 AND displayed_state<:state"
+			" AND (server_time<:target_time OR (server_time=:target_time AND id<=:target_id))";
+	}
+	QSqlQuery update(database());
+	update.prepare(sql);
+	update.bindValue(":account",AStreamJid.bare());
+	update.bindValue(":contact",AContactJid.bare());
+	update.bindValue(":state",AState);
+	update.bindValue(":time",ATime);
+	update.bindValue(":id",rowId);
+	update.bindValue(":target_time",targetTime);
+	update.bindValue(":target_id",rowId);
+	return update.exec() && update.numRowsAffected() > 0;
+}
+
+QString StoreDatabase::pendingMarkerId(const Jid &AStreamJid, const Jid &AWith)
+{
+	if (!FReady || !AStreamJid.isValid() || !AWith.isValid())
+		return QString();
+	QSqlQuery query(database());
+	query.prepare("SELECT stanza_id FROM message WHERE account=:account AND contact=:contact"
+		" AND is_note=0 AND hidden=0 AND direction=1 AND displayed_state=:state AND stanza_id<>''"
+		" ORDER BY server_time DESC, id DESC LIMIT 1");
+	query.bindValue(":account",AStreamJid.bare());
+	query.bindValue(":contact",AWith.bare());
+	query.bindValue(":state",IMessageStore::DisplayMarkable);
+	return query.exec() && query.next() ? query.value(0).toString() : QString();
+}
+
+QString StoreDatabase::lastDisplayedStanzaId(const Jid &AStreamJid, const Jid &AWith)
+{
+	if (!FReady || !AStreamJid.isValid() || !AWith.isValid())
+		return QString();
+	QSqlQuery query(database());
+	query.prepare("SELECT server_stanza_id FROM message WHERE account=:account AND contact=:contact"
+		" AND is_note=0 AND hidden=0 AND direction=1 AND displayed_state=:state"
+		" AND server_stanza_id<>'' ORDER BY server_time DESC, id DESC LIMIT 1");
+	query.bindValue(":account",AStreamJid.bare());
+	query.bindValue(":contact",AWith.bare());
+	query.bindValue(":state",IMessageStore::Displayed);
+	return query.exec() && query.next() ? query.value(0).toString() : QString();
 }
 
 IMessageStoreRecord StoreDatabase::findMessageByTime(const Jid &AStreamJid, const Jid &AContactJid, qint64 AServerSeconds)

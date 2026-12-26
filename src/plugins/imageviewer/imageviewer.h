@@ -11,6 +11,7 @@
 #include <QHash>
 #include <QPointer>
 #include <QByteArray>
+#include <QSet>
 #include <QUrl>
 
 #include <interfaces/iimagemediaprovider.h>
@@ -110,6 +111,9 @@ private:
 	void embedPreview(const PendingInsert &AInsert, const QUrl &ADisplayUrl, const QString &APreviewPath);
     // Shows the cached image or downloads it
     void startNetworkOrCacheDownload(const QString &AUrlStr, const QUrl &AUrl, const PendingInsert &AInsert);
+    // Per-message view: embeds cached/data images directly into the row html
+    // and refreshes the row when an asynchronous download finishes.
+    void embedListImages(QString &AHtml, const IMessageStyleContentOptions &AOptions, QWidget *AViewWidget);
     // Checks that the message owning a pending insert is still present in the
     // document when an asynchronous download completes.
     bool isMessagePresent(QTextDocument *ADoc, const PendingInsert &AInsert) const;
@@ -122,6 +126,8 @@ private:
     IImageMediaProvider *FMediaProvider;
     CacheManager *FCacheManager;
     NetworkManager *FNetworkManager;
+    // Image urls whose list-view download is already in flight
+    QSet<QString> FListPendingUrls;
 };
 
 #endif // IMAGEVIEWER_H

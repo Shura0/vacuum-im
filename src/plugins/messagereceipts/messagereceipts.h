@@ -6,10 +6,11 @@
 #include <QSet>
 #include <QHash>
 #include <QDateTime>
-#include <QTimer>
 #include <interfaces/ipluginmanager.h>
 #include <interfaces/imessageprocessor.h>
 #include <interfaces/imessagestylemanager.h>
+#include <interfaces/imessagestore.h>
+#include <definitions/messagedataroles.h>
 #include <interfaces/istanzaprocessor.h>
 #include <interfaces/iservicediscovery.h>
 #include <interfaces/ixmppstreammanager.h>
@@ -20,6 +21,7 @@
 #define MESSAGERECEIPTS_UUID "{A4F4D311-4E5B-4E45-9DD8-9B4B4C81B0F3}"
 
 class QTextBrowser;
+class QWidget;
 
 // Kind of message the plugin acknowledges automatically (XEP-0184 §2.2.2):
 // chat messages with a body and a stanza id, requested by the sender.
@@ -53,42 +55,19 @@ signals:
 	void messageReceiptRequested(const Jid &AStreamJid, const Message &AMessage);
 	void messageReceiptReceived(const Jid &AStreamJid, const QString &AMessageId, const Jid &AContactJid);
 protected:
-	enum MarkerState {
-		MarkerPending,
-		MarkerDelivered
-	};
-	struct MarkerRecord
-	{
-		QString chatKey;
-		qint64 time;
-		int state;
-	};
 	bool isOutgoingRequestable(const Jid &AStreamJid, const Message &AMessage) const;
 	bool isReceiptRequest(const Jid &AStreamJid, const Message &AMessage) const;
 	void sendMessageReceipt(const Jid &AStreamJid, const Message &AMessage) const;
 	void showMessageReceipt(const Jid &AStreamJid, const QString &AMessageId, const Jid &AContactJid);
 	bool isSupportedByContact(const Jid &AStreamJid, const Jid &AContactJid) const;
-	void applyReceiptMark(QTextBrowser *ABrowser, const QString &AMessageId, bool ADelivered) const;
-	// Persistent state of the delivery marks. It is stored separately from the
-	// history archive because a receipt arrives after the message was saved.
-	QString markerStateFilePath() const;
-	void loadMarkerRecords();
-	void scheduleMarkerRecordsSave();
-	void saveMarkerRecords() const;
-	void pruneMarkerRecords();
-	void setMarkerRecord(const Jid &AStreamJid, const Jid &AContactJid, const QString &AMessageId, const QDateTime &ATime, int AState);
-	bool markerRecordState(const QString &AMessageId, int &AState);
-	static QString markerChatKey(const Jid &AStreamJid, const Jid &AContactJid);
 private:
 	IPluginManager *FPluginManager;
 	IStanzaProcessor *FStanzaProcessor;
 	IServiceDiscovery *FDiscovery;
 	IMessageProcessor *FMessageProcessor;
 	IMessageWidgets *FMessageWidgets;
+	IMessageStore *FMessageStore;
 private:
-	bool FMarkerRecordsLoaded;
-	QHash<QString, MarkerRecord> FMarkerRecords;
-	QTimer FSaveTimer;
 	mutable QSet<QString> FRequestedDisco;
 };
 

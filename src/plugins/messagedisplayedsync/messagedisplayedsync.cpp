@@ -73,6 +73,7 @@ MessageDisplayedSync::MessageDisplayedSync()
 	FArchiver = NULL;
 	FStreamManager = NULL;
 	FPEPManager = NULL;
+	FMessageStore = NULL;
 	FStateLoaded = false;
 	FPEPHandleId = 0;
 
@@ -146,6 +147,10 @@ bool MessageDisplayedSync::initConnections(IPluginManager *APluginManager, int &
 	plugin = APluginManager->pluginInterface("IXmppStreamManager").value(0,NULL);
 	if (plugin)
 		FStreamManager = qobject_cast<IXmppStreamManager *>(plugin->instance());
+
+	plugin = APluginManager->pluginInterface("IMessageStore").value(0,NULL);
+	if (plugin)
+		FMessageStore = qobject_cast<IMessageStore *>(plugin->instance());
 
 	plugin = APluginManager->pluginInterface("IPEPManager").value(0,NULL);
 	if (plugin)
@@ -235,28 +240,11 @@ bool MessageDisplayedSync::messageReadWrite(int AOrder, const Jid &AStreamJid, M
 {
 	Q_UNUSED(AOrder);
 
-	if (ADirection!=IMessageProcessor::DirectionIn || !isEnabled())
-		return false;
-
-	// Only one-to-one chat messages delivered by the server are tracked.
-	if (AMessage.type()!=Message::Chat || !AStreamJid.isValid())
-		return false;
-
-	// The message must carry the id the user own server assigned to it.
-	QDomElement sidElem = AMessage.stanza().firstElement("stanza-id",NS_STANZA_ID);
-	if (sidElem.isNull() || sidElem.attribute("id").isEmpty())
-		return false;
-
-	Jid sidBy(sidElem.attribute("by"));
-	if (!sidBy.isValid() || sidBy.pBare()!=AStreamJid.pBare())
-		return false;
-
-	// Messages of the own account (carbon copies of the sent ones) are not
-	// received chat messages and never mark anything as displayed.
-	if (AMessage.fromJid().pBare()==AStreamJid.pBare())
-		return false;
-
-	recordStanzaId(AStreamJid,AMessage.fromJid(),sidElem.attribute("id"),AMessage.dateTime());
+	Q_UNUSED(AStreamJid);
+	Q_UNUSED(AMessage);
+	Q_UNUSED(ADirection);
+	// The server stanza id is stored on the message row by the store itself;
+	// the publish candidate comes from its read watermark. No editor needed.
 	return false;
 }
 
@@ -536,27 +524,29 @@ MessageDisplayedSync::DiscoSupport MessageDisplayedSync::publishOptionsSupport(c
 	return supported ? DiscoSupported : DiscoUnsupported;
 }
 
-void MessageDisplayedSync::recordStanzaId(const Jid &AStreamJid, const Jid &AContactJid, const QString &AStanzaId, const QDateTime &ATime)
+void MessageDisplayedSync::refreshStanzaId(const Jid &AStreamJid, const Jid &AContactJid)
 {
-	if (AStanzaId.isEmpty() || !AStreamJid.isValid() || !AContactJid.isValid())
+	if (FMessageStore==NULL || !AStreamJid.isValid() || !AContactJid.isValid())
+		return;
+
+	// The newest message we have read in this chat is the single watermark
+	// shared with XEP-0333; no parallel id collection in this plugin.
+	const QString stanzaId = FMessageStore->lastDisplayedStanzaId(AStreamJid,AContactJid);
+	if (stanzaId.isEmpty())
 		return;
 
 	loadState();
-
-	const qint64 time = (ATime.isValid() ? ATime : QDateTime::currentDateTime()).toSecsSinceEpoch();
-	QString key = chatKey(AStreamJid,AContactJid);
-
+	const QString key = chatKey(AStreamJid,AContactJid);
 	ChatState &state = FChatStates[key];
 	state.streamJid = AStreamJid.pBare();
 	state.contactJid = AContactJid.pBare();
-	if (state.time<=time && state.stanzaId!=AStanzaId)
+	if (state.stanzaId!=stanzaId)
 	{
-		state.stanzaId = AStanzaId;
-		state.time = time;
+		state.stanzaId = stanzaId;
+		state.time = QDateTime::currentSecsSinceEpoch();
 		FRetryAttempts.remove(key);
-		LOG_STRM_DEBUG(AStreamJid,QString("Displayed state candidate, with=%1, id=%2").arg(state.contactJid.full(),AStanzaId));
+		LOG_STRM_DEBUG(AStreamJid,QString("Displayed state candidate, with=%1, id=%2").arg(state.contactJid.full(),stanzaId));
 		pruneState();
-		scheduleStateSave();
 	}
 }
 
@@ -565,11 +555,12 @@ void MessageDisplayedSync::schedulePublish(const Jid &AStreamJid, const Jid &ACo
 	if (!isEnabled())
 		return;
 
-	// The state may only live in the file after a restart.
+	// Take the candidate from the store's read watermark on every display.
+	refreshStanzaId(AStreamJid,AContactJid);
 	loadState();
 
 	QString key = chatKey(AStreamJid,AContactJid);
-	if (!FChatStates.contains(key))
+	if (!FChatStates.contains(key) || FChatStates.value(key).stanzaId.isEmpty())
 		return;
 
 	LOG_STRM_DEBUG(AStreamJid,QString("[DisplayedSync] chat displayed, publish scheduled, with=%1, enabled=%2")
@@ -747,8 +738,7 @@ void MessageDisplayedSync::loadState()
 		ChatState state;
 		state.streamJid = Jid(object.value("stream").toString()).pBare();
 		state.contactJid = Jid(object.value("contact").toString()).pBare();
-		state.stanzaId = object.value("stanza").toString();
-		state.time = (qint64)object.value("time").toDouble();
+		// The stanza candidate is no longer persisted: it comes from the store.
 		state.published = object.value("published").toString();
 		state.publishedTime = (qint64)object.value("publishedTime").toDouble();
 		state.failed = object.value("failed").toString();
@@ -777,8 +767,6 @@ void MessageDisplayedSync::saveState() const
 		QJsonObject object;
 		object.insert("stream",it->streamJid.pBare());
 		object.insert("contact",it->contactJid.pBare());
-		object.insert("stanza",it->stanzaId);
-		object.insert("time",(double)it->time);
 		object.insert("published",it->published);
 		object.insert("publishedTime",(double)it->publishedTime);
 		object.insert("failed",it->failed);
@@ -846,36 +834,10 @@ void MessageDisplayedSync::onCurrentTabPageChanged(IMessageTabPage *APage)
 void MessageDisplayedSync::onCollectionLoaded(const QString &AId, const IArchiveCollection &ACollection)
 {
 	Q_UNUSED(AId);
-
-	if (!isEnabled())
-		return;
-
-	Jid contactJid = ACollection.header.with.pBare();
-	if (!contactJid.isValid())
-		return;
-
-	// The stanza ids of the server archive history are captured here, so the
-	// chats that were read while the client was offline can be synchronized
-	// without waiting for a new live message.
-	foreach(const Message &message, ACollection.body.messages)
-	{
-		if (message.type()!=Message::Chat)
-			continue;
-
-		QDomElement sidElem = message.stanza().firstElement("stanza-id",NS_STANZA_ID);
-		if (sidElem.isNull() || sidElem.attribute("id").isEmpty())
-			continue;
-
-		Jid sidBy(sidElem.attribute("by"));
-		if (!sidBy.isValid())
-			continue;
-
-		Jid streamJid = sidBy.pBare();
-		if (message.fromJid().pBare()==streamJid.pBare())
-			continue;
-
-		recordStanzaId(streamJid,contactJid,sidElem.attribute("id"),message.dateTime());
-	}
+	Q_UNUSED(ACollection);
+	// The store already keeps the server stanza ids of archived messages, so
+	// there is nothing to collect here. Reading a chat takes the candidate
+	// from the store watermark in refreshStanzaId().
 }
 
 void MessageDisplayedSync::onDiscoInfoReceived(const IDiscoInfo &AInfo)

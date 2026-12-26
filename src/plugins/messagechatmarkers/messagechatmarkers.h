@@ -6,12 +6,13 @@
 #include <QSet>
 #include <QHash>
 #include <QDateTime>
-#include <QTimer>
 #include <QList>
 #include <QStringList>
 #include <interfaces/ipluginmanager.h>
 #include <interfaces/imessageprocessor.h>
 #include <interfaces/imessagestylemanager.h>
+#include <interfaces/imessagestore.h>
+#include <definitions/messagedataroles.h>
 #include <interfaces/istanzaprocessor.h>
 #include <interfaces/iservicediscovery.h>
 #include <interfaces/imessagewidgets.h>
@@ -22,6 +23,7 @@
 #define MESSAGECHATMARKERS_UUID "{EE444EB7-4046-4986-9EEB-1553D7439C7A}"
 
 class QTextBrowser;
+class QWidget;
 
 // XEP-0333 Chat Markers (Displayed Markers) for one-to-one chats.
 //
@@ -62,22 +64,6 @@ signals:
 	void messageDisplayedReceived(const Jid &AStreamJid, const QString &AMessageId, const Jid &AContactJid);
 	void messageDisplayedSent(const Jid &AStreamJid, const QString &AMessageId, const Jid &AContactJid);
 protected:
-	struct PendingMarker
-	{
-		Jid streamJid;
-		Jid contactJid;
-		QString messageId;
-	};
-	enum MarkerState {
-		MarkerRequested,
-		MarkerDisplayed
-	};
-	struct MarkerRecord
-	{
-		QString chatKey;
-		qint64 time;
-		int state;
-	};
 protected:
 	bool isEnabled() const;
 	bool isOutgoingMarkable(const Jid &AStreamJid, const Message &AMessage) const;
@@ -86,21 +72,9 @@ protected:
 	bool isSupportedByContact(const Jid &AStreamJid, const Jid &AContactJid) const;
 	void sendDisplayedMarker(const Jid &AStreamJid, const Jid &AContactJid, const QString &AMessageId);
 	void showDisplayedMarker(const Jid &AStreamJid, const QString &AMessageId, const Jid &AContactJid);
-	void storePendingMarker(const Jid &AStreamJid, const Message &AMessage);
 	void flushDisplayedMarkers(IMessageChatWindow *AWindow);
 	bool isChatWindowDisplayed(IMessageChatWindow *AWindow) const;
 	IMessageChatWindow *findChatWindow(QWidget *AStyleWidget) const;
-	void patchDisplayedMarker(QTextBrowser *ABrowser, const QString &AMessageId) const;
-	// Persistent state of the displayed marks. It is stored separately from
-	// the history archive because a chat marker arrives after the message was
-	// saved and it must survive an application restart.
-	QString markerStateFilePath() const;
-	void loadMarkerRecords();
-	void scheduleMarkerRecordsSave();
-	void saveMarkerRecords() const;
-	void pruneMarkerRecords();
-	void setMarkerRecord(const Jid &AStreamJid, const Jid &AContactJid, const QString &AMessageId, const QDateTime &ATime, int AState);
-	void confirmDisplayedMarkers(const Jid &AStreamJid, const Jid &AContactJid, const QString &AMessageId);
 	static QString chatKey(const Jid &AStreamJid, const Jid &AContactJid);
 protected slots:
 	void onChatWindowCreated(IMessageChatWindow *AWindow);
@@ -113,13 +87,13 @@ private:
 	IServiceDiscovery *FDiscovery;
 	IMessageProcessor *FMessageProcessor;
 	IMessageWidgets *FMessageWidgets;
+	IMessageStore *FMessageStore;
 	IOptionsManager *FOptionsManager;
 private:
 	mutable QSet<QString> FRequestedDisco;
-	QHash<QString, PendingMarker> FPendingMarkers;
-	bool FMarkerRecordsLoaded;
-	QHash<QString, MarkerRecord> FMarkerRecords;
-	QTimer FSaveTimer;
+	// Live hint only: the store row may still be in the writer queue when a
+	// markable stanza arrives. The store is authoritative after a restart.
+	QHash<QString, QString> FPendingHints;
 };
 
 #endif // MESSAGECHATMARKERS_H

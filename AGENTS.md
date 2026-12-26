@@ -182,6 +182,17 @@ Outputs land in `build/plugins/*.so` and `build/` (loader). Plugins install to
 - `build/` holds many migration scratch artifacts (`qt6-*.log`, `install-qt6*`,
   `err*.txt`) — useful history, not source.
 
+## Per-message view (branch `per-message-view`)
+
+The classic chat view was one shared `QTextBrowser` document. The default view now renders one message per model row, each with its own `QTextDocument` painted by `MessageItemDelegate`:
+
+- this is the only chat view; the shared `QTextBrowser` document path was removed (chat styles must implement `IMessageListStyle`; the style options preview still uses `StyleViewer`). Enable switches were removed.
+- `IMessageListStyle` (`SimpleMessageStyle`) creates the view, `IMessageViewDocumentProvider` lets feature plugins address a message's document/row by id, scroll to a row and refresh a row after changes.
+- Marks are rendered directly from store state in the per-row marks slot (no hidden locators). The run is wrapped in a transient `vacuum:marks` href so `alignRowMarks()` can find it, set one right tab inside the message cell padding, and clear the anchor.
+- Copy uses the selected rows' raw body HTML; scroll-to-first-unread uses `scrollToMessage(id)`.
+
+Reactions and cached inline image previews are rendered into the row directly; late receipt/displayed/reaction changes call `refreshMessage(id)`. Vim navigation works on rows (j/k/h/l, gg/G, visual yank and search over row bodies); charwise VISUAL highlights whole rows rather than partial text. Live in-place correction patches remain unavailable — a correction is already one resolved store row. All hidden message-identity tokens were removed (`messageviewrange.h` and the locators in receipts, chat markers, correction, OMEMO and reactions). List views are registered in `SimpleMessageStyle::styleWidgets()` so `onClearEmptyStyles()` cannot destroy the style while a view still uses it; the view also holds a `QPointer<SimpleMessageStyle>`.
+
 ## Conventions & gotchas
 
 - Tabs for indentation in C++; Qt naming (`A`-prefixed args, `F`-prefixed
@@ -199,6 +210,8 @@ Outputs land in `build/plugins/*.so` and `build/` (loader). Plugins install to
   on Windows (Segoe UI misses the Specials block). The mark plugins' anchors
   (U+200B..U+200D, U+2060..U+206F) are tolerated because both platforms'
   fonts cover them.
+- `IPluginInfo::dependences` are **plugin UUIDs**, not interface UUIDs — e.g. the store provider is `SQLMESSAGESTORE_UUID`, while `IMESSAGESTORE_UUID` is only its interface constant. An unsatisfiable dependency silently skips the plugin at load ("Dependencies not found for plugin"); to use an optional interface, find it with `pluginInterface("I<Name>")` in `initConnections()` and guard the pointer instead of declaring a dependency.
+- A plugin that registers a callback in another plugin's registry **must unregister it in its destructor**. `messagereceipts`, `messagechatmarkers` and `messagecorrect` registered `IMessageEditor` but never called `removeMessageEditor`, so a plugin restart/unload left a dangling pointer in `MessageProcessor`'s editor map and the next send crashed in a virtual call. Follow the pattern of `messagedisplayedsync`/`omemo`/`multiuserchat`, which remove their editors, style handlers and PEP handlers on destruction.
 - Plugin sources are listed explicitly in each plugin's `.cmake`
   (`<name>.cmake`), not globbed — add new files there.
 - New plugin scaffolding: `src/plugins/newplugin.sh` (+ `.bat`), registered in

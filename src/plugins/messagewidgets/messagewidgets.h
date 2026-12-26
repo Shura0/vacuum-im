@@ -102,6 +102,8 @@ public:
 	virtual void removeMessageContextsInRange(QTextDocument *ADocument, int APosition, int ALength);
 	virtual bool registerMessageBody(QTextDocument *ADocument, int AStart, int AEnd);
 	virtual QList< QPair<int,int> > messageBodyRanges(QTextDocument *ADocument) const;
+	virtual void invalidateMessageContexts(QTextDocument *ADocument);
+	virtual void reanchorMessage(QTextDocument *ADocument, const QString &AMessageId, int APosition);
 signals:
 	void addressCreated(IMessageAddress *AAddress);
 	void infoWidgetCreated(IMessageInfoWidget *AInfoWidget);
@@ -150,6 +152,7 @@ private:
 		quint64 id = 0;
 		QTextCursor cursor;
 		bool atStart = false;
+		QString messageId;
 	};
 	struct MessageBody
 	{

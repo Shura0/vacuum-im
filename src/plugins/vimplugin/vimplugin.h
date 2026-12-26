@@ -29,6 +29,7 @@
 #define SHORTCUTMANAGER_UUID "{3F6D20F1-401D-4832-92C3-DB6687891EFD}"
 
 class VimHelpDialog;
+class QListView;
 
 // a conference room and the nick it was last joined with: the ":join"
 // completion works on a list of these
@@ -212,6 +213,24 @@ private:
 	IMessageWindow *contextWindow(QWidget *AFocusWidget) const;
 	IMessageWindow *activeChatWindow() const;
 	QTextBrowser *chatViewer(IMessageWindow *AWindow) const;
+	QListView *chatList(IMessageWindow *AWindow) const;
+	// Row-based vim cursor for the per-message view.
+	bool listAction(VimMode AMode, VimActionId AAction, int ACount,
+		IMessageWindow *AWindow, QListView *AList);
+	void listSetCursor(int ARow, int APos);
+	void listUpdateCursor();
+	void listSyncToView(QListView *AList);
+	void listVisualRange(int &ARowA, int &APosA, int &ARowB, int &APosB) const;
+	void listEnsureVisible(QListView *AList, int ARow);
+	QTextDocument *listDocument(int ARow) const;
+	void listMoveLines(int ASteps, bool ADown, bool AExtend);
+	int listTextLength(int ARow) const;
+	QString listTextRange(int ARowA, int APosA, int ARowB, int APosB) const;
+	QString listDocTextRange(int ARowA, int ADocPosA, int ARowB, int ADocPosB) const;
+	QString listRowText(int ARow) const;
+	QString listLineText(int ARow, int ADocPos) const;
+	void listLineRange(int ARow, int ADocPos, int &AFrom, int &ATo) const;
+	bool listSearch(bool ABackward, const QString &AText);
 	IMessageEditWidget *chatEditor(IMessageWindow *AWindow) const;
 	void closeMainWindow();
 	void setApplicationMode(VimMode AMode);
@@ -246,6 +265,28 @@ private:
 	bool FVisualLine = false;
 	QString FSearchString;
 	QTextCursor FSearchMatch;
+	// Per-message view cursor: row index and character offset in that row's
+	// body text; the anchor holds the VISUAL selection start.
+	int FListRow = 0;
+	int FListPos = 0;
+	int FListDocPos = 0;
+	int FListAnchorRow = 0;
+	int FListAnchorPos = 0;
+	int FListAnchorDocPos = 0;
+	bool FListVisual = false;
+	struct ListVisualRange
+	{
+		int anchorRow = -1;
+		int anchorPos = 0;
+		int row = -1;
+		int pos = 0;
+		bool linewise = false;
+	};
+	ListVisualRange FLastListVisual;
+	QString FListSearch;
+	int FListSearchRow = -1;
+	int FListSearchPos = 0;
+	int FListSearchLen = 0;
 	int FCount = -1;
 	QList<QKeyCombination> FKeyBuffer;
 	// timestamps of the Escape presses, two within a second close the window

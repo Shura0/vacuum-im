@@ -45,9 +45,15 @@ struct IMessageStoreRecord
     int         source;                   // IMessageStore::Source value
     qint64      rowId;                    // assigned by the store, 0 when not stored
     bool        isNote;                   // a status line or a call note, not a message
+    int         receiptState;             // IMessageStore::ReceiptState value
+    qint64      receiptTime;              // unix seconds of the confirmation, 0 when none
+    int         displayedState;           // IMessageStore::DisplayedState value
+    qint64      displayedTime;
+    QString     serverStanzaId;           // XEP-0359 <stanza-id by='our bare jid'/>
 
     IMessageStoreRecord() :
-        directionIn(true), type(0), encryption(0), senderDevice(0), source(0), rowId(0), isNote(false) {}
+        directionIn(true), type(0), encryption(0), senderDevice(0), source(0), rowId(0), isNote(false),
+        receiptState(0), receiptTime(0), displayedState(0), displayedTime(0) {}
 };
 
 // The coverage interval of the server archive of one conversation, as stored
@@ -83,6 +89,19 @@ public:
         EncPgp,
         EncOmemoBlocked                     // decrypted from an explicitly blocked device
     };
+    // The delivery/display marks used to live in per-plugin JSON files; the
+    // columns on the message row are now authoritative. A state only ever
+    // moves forward: a late replay cannot turn a delivered message pending.
+    enum ReceiptState {
+        ReceiptNone = 0,                    // no receipt was requested
+        ReceiptRequested,                   // <request/> was sent, no confirmation yet
+        ReceiptDelivered                    // <received/> arrived
+    };
+    enum DisplayedState {
+        DisplayNone = 0,                    // no chat marker involved
+        DisplayMarkable,                    // <markable/> was seen, not displayed yet
+        Displayed                           // a <displayed/> marker covered this row
+    };
 
 public:
     virtual QObject *instance() =0;
@@ -112,6 +131,20 @@ public:
     // whenever it knows the peer. AContactJid of null keeps the wide lookup.
     virtual bool findMessage(const Jid &AStreamJid, const Jid &AContactJid,
         const QString &AId, IMessageStoreRecord &ARecord) =0;
+    // Updates the mark state of the row identified by its stanza id in this
+    // conversation. Displayed is cumulative: all rows up to the referenced one
+    // (by the same dateTime-then-rowId order the chat uses) become displayed.
+    // Returns false when no such row exists; states never downgrade.
+    virtual bool setMessageReceipt(const Jid &AStreamJid, const Jid &AContactJid,
+        const QString &AStanzaId, int AState, const QDateTime &ATime) =0;
+    virtual bool setMessageDisplayed(const Jid &AStreamJid, const Jid &AContactJid,
+        const QString &AStanzaId, int AState, const QDateTime &ATime) =0;
+    // The single read watermark of a conversation. pendingMarkerId is the
+    // newest incoming markable message we have not acknowledged yet (XEP-0333
+    // sends one cumulative <displayed/> for it); lastDisplayedStanzaId is the
+    // XEP-0359 id of the newest message we have read (XEP-0490 publishes it).
+    virtual QString pendingMarkerId(const Jid &AStreamJid, const Jid &AWith) =0;
+    virtual QString lastDisplayedStanzaId(const Jid &AStreamJid, const Jid &AWith) =0;
     // Finds the message of the contact whose server stamp is closest to
     // AServerSeconds within +-3 s (the clock-skew window of the OMEMO archive
     // bridges): the recovery of a copy whose ids were re-assigned by the server.
@@ -147,7 +180,7 @@ protected:
     virtual void readyChanged(bool AReady) =0;
 };
 
-Q_DECLARE_INTERFACE(IMessageStore, "Vacuum.Plugin.IMessageStore/1.7")
+Q_DECLARE_INTERFACE(IMessageStore, "Vacuum.Plugin.IMessageStore/1.9")
 
 Q_DECLARE_METATYPE(IMessageStoreRecord)
 

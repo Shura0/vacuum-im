@@ -60,6 +60,12 @@ public:
 		const QString &AId, IMessageStoreRecord &ARecord);
 	virtual bool findMessageByTime(const Jid &AStreamJid, const Jid &AContactJid,
 		qint64 AServerSeconds, IMessageStoreRecord &ARecord);
+	virtual bool setMessageReceipt(const Jid &AStreamJid, const Jid &AContactJid,
+		const QString &AStanzaId, int AState, const QDateTime &ATime);
+	virtual bool setMessageDisplayed(const Jid &AStreamJid, const Jid &AContactJid,
+		const QString &AStanzaId, int AState, const QDateTime &ATime);
+	virtual QString pendingMarkerId(const Jid &AStreamJid, const Jid &AWith);
+	virtual QString lastDisplayedStanzaId(const Jid &AStreamJid, const Jid &AWith);
 	virtual QList<IMessageStoreRange> loadRanges(const Jid &AStreamJid, const Jid &AWith);
 	virtual bool isCovered(const Jid &AStreamJid, const Jid &AWith,
 		const QDateTime &AFrom, const QDateTime &ATo);
@@ -95,6 +101,7 @@ protected:
 	Message recordToMessage(const IMessageStoreRecord &ARecord) const;
 protected slots:
 	void onStoreReadyChanged(bool AReady);
+	void migrateMarkStates();
 	void onBatchWritten(int AStored, int ATotal, const QString &AError);
 	void onOptionChanged(const OptionsNode &ANode);
 private:
@@ -102,6 +109,9 @@ private:
 	void enqueueWrite(const IMessageStoreRecord &ARecord);
 	void flushWrites();
 	void waitWrites();
+	// The receipts/chat markers plugins kept their state in JSON files before
+	// v6; import it once into the message rows (forward-only, idempotent).
+	bool FMarksMigrated;
 private:
 	IPluginManager *FPluginManager;
 	IMessageArchiver *FArchiver;

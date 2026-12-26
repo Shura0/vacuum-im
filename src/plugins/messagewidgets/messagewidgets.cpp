@@ -274,6 +274,7 @@ bool MessageWidgets::beginMessageContext(QTextDocument *ADocument, MessageDocume
 	messageMarker.id = id;
 	messageMarker.cursor = marker;
 	messageMarker.atStart = atStart;
+	messageMarker.messageId = AContext.messageId;
 	contexts.markers.append(messageMarker);
 
 	AContext.document = ADocument;
@@ -317,13 +318,24 @@ int MessageWidgets::nextMessagePosition(const MessageDocumentContext &AContext) 
 	{
 		if (markers.at(i).id == AContext.id)
 		{
-			if (i + 1 >= markers.count())
-				return -1;
-			// The marker sits on the last character of this message, so the next
-			// message starts right after it. Returning the marker position itself
-			// would cut the last character off this message's range.
-			const MessageMarker &next = markers.at(i + 1);
-			return next.atStart ? 0 : next.cursor.position() + 1;
+			// Several plugins can register a context for one message: their
+			// markers share the position just before the inserted content.
+			// Skip those siblings, otherwise the "next message" would start
+			// at this message's own content and plugins such as the Image
+			// Viewer and OMEMO would find no anchors in the message.
+			const int selfPos = markers.at(i).atStart ? -1 : markers.at(i).cursor.position();
+			for (int j = i + 1; j < markers.count(); ++j)
+			{
+				const MessageMarker &next = markers.at(j);
+				const int nextPos = next.atStart ? -1 : next.cursor.position();
+				if (nextPos <= selfPos)
+					continue;
+				// The marker sits on the last character before the message, so
+				// the next message starts right after it. Returning this
+				// marker's own position would cut off the first character.
+				return next.atStart ? 0 : next.cursor.position() + 1;
+			}
+			return -1;
 		}
 	}
 	return -1;
@@ -411,6 +423,37 @@ QList< QPair<int,int> > MessageWidgets::messageBodyRanges(QTextDocument *ADocume
 			ranges.append(qMakePair(start, end));
 	}
 	return ranges;
+}
+
+void MessageWidgets::invalidateMessageContexts(QTextDocument *ADocument)
+{
+	const int index = documentContextIndex(ADocument);
+	if (index < 0)
+		return;
+	// Bump the generation so MessageDocumentContext copies held by the mark
+	// plugins fail isMessageContextValid(). Keep the bodies: copy paths still
+	// need their ranges until the view is re-rendered.
+	DocumentMessageContexts &contexts = FDocumentMessageContexts[index];
+	contexts.markers.clear();
+	++contexts.generation;
+	if (contexts.generation == 0)
+		contexts.generation = 1;
+}
+
+void MessageWidgets::reanchorMessage(QTextDocument *ADocument, const QString &AMessageId, int APosition)
+{
+	const int index = documentContextIndex(ADocument);
+	if (index < 0 || AMessageId.isEmpty() || ADocument==NULL)
+		return;
+	QList<MessageMarker> &markers = FDocumentMessageContexts[index].markers;
+	for (MessageMarker &marker : markers)
+	{
+		if (marker.messageId != AMessageId)
+			continue;
+		const int pos = qBound(0,APosition-1,ADocument->characterCount()-1);
+		marker.atStart = pos == 0;
+		marker.cursor.setPosition(marker.atStart ? 0 : pos);
+	}
 }
 
 void MessageWidgets::onMessageDocumentDestroyed()
