@@ -773,20 +773,20 @@ void ImageViewer::startNetworkOrCacheDownload(const QString &AUrlStr, const QUrl
 			{
 				FCacheManager->touch(cachePath, cached.size());
 				FCacheManager->touch(previewPath, QFileInfo(previewPath).size());
-				FCacheManager->saveManifest();
+				FCacheManager->scheduleManifestSave();
 				scheduleEmbed(AInsert, AUrl, cached, previewPath);
 				return;
 			}
 			if (FCacheManager->validateImageData(cached))
 			{
 				FCacheManager->touch(cachePath, cached.size());
-				FCacheManager->saveManifest();
+				FCacheManager->scheduleManifestSave();
 				scheduleEmbed(AInsert, AUrl, cached);
 				return;
 			}
 			// The cached file is broken, it is removed with its preview.
 			FCacheManager->dropImage(cachePath);
-			FCacheManager->saveManifest();
+			FCacheManager->scheduleManifestSave();
 		}
 	}
 
@@ -923,11 +923,85 @@ bool ImageViewer::messageStyleContentInsert(int AOrder, QWidget *AWidget, const 
 	return true;
 }
 
+QString ImageViewer::listHtmlCacheKey(const QString &AHtml, const IMessageStyleContentOptions &AOptions, QWidget *AViewWidget) const
+{
+	const QString bodyHash = QCryptographicHash::hash(AHtml.toUtf8(),QCryptographicHash::Md5).toHex();
+	return QStringLiteral("%1|%2|%3|%4|%5|%6|%7")
+		.arg(reinterpret_cast<quintptr>(AViewWidget))
+		.arg(FListCacheGeneration)
+		.arg(AOptions.messageId,bodyHash)
+		.arg(isAutoLoadEnabled())
+		.arg(FCacheManager!=nullptr ? FCacheManager->previewDimension() : 0)
+		.arg(FCacheManager!=nullptr ? FCacheManager->maxDownloadBytes() : 0);
+}
+
+void ImageViewer::invalidateListHtmlCache()
+{
+	FListCacheGeneration++;
+	FListHtmlCache.clear();
+	FListHtmlOrder.clear();
+}
+
+void ImageViewer::scheduleListPreview(const QString &AKey, const QString &ACachePath,
+	const QByteArray &AData, const QString &AMessageId, QWidget *AViewWidget)
+{
+	// The limits are read here; the worker thread must not touch the options.
+	const int maxDimension = FCacheManager->maxDimension();
+	const int previewDimension = FCacheManager->previewDimension();
+	const qint64 maxBytes = FCacheManager->maxDownloadBytes();
+	QPointer<QWidget> viewGuard(AViewWidget);
+
+	auto *watcher = new QFutureWatcher<CacheManager::PreviewResult>(this);
+	connect(watcher,&QFutureWatcherBase::finished,this,[this,watcher,AKey,ACachePath,AData,AMessageId,viewGuard]()
+	{
+		watcher->deleteLater();
+		FListPendingUrls.remove(AKey);
+		// Any terminal outcome invalidates the rendered row cache: on success
+		// so the new preview is embedded, on failure so the row can retry.
+		invalidateListHtmlCache();
+		if (!FCacheManager->isAvailable())
+			return;
+		const CacheManager::PreviewResult result = watcher->result();
+		if (!result.valid)
+		{
+			FCacheManager->dropImage(ACachePath);
+			FCacheManager->scheduleManifestSave();
+			return;
+		}
+		QString previewPath;
+		if (!FCacheManager->applyPreview(ACachePath,AData,result.previewPng,previewPath))
+		{
+			// A storage failure must not delete an existing valid cache file.
+			LOG_WARNING(QString("ImageViewer: failed to store preview for %1").arg(ACachePath));
+			return;
+		}
+		FCacheManager->prune();
+		if (!previewPath.isEmpty() && !viewGuard.isNull())
+		{
+			IMessageViewDocumentProvider *provider =
+				qobject_cast<IMessageViewDocumentProvider *>(viewGuard.data());
+			if (provider!=nullptr)
+				provider->refreshMessage(AMessageId);
+		}
+	});
+	watcher->setFuture(QtConcurrent::run([AData,maxDimension,maxBytes,previewDimension]()
+		{ return CacheManager::makePreviewData(AData,maxDimension,maxBytes,previewDimension); }));
+}
+
 void ImageViewer::embedListImages(QString &AHtml, const IMessageStyleContentOptions &AOptions, QWidget *AViewWidget)
 {
 	ensureMediaConsumerActive();
 	if (!isAutoLoadEnabled() || FCacheManager==nullptr || !FCacheManager->isAvailable())
 		return;
+
+	// A row document is laid out and painted many times; remember the finished
+	// html so the image links are scanned only once per message revision.
+	const QString cacheKey = listHtmlCacheKey(AHtml,AOptions,AViewWidget);
+	if (FListHtmlCache.contains(cacheKey))
+	{
+		AHtml = FListHtmlCache.value(cacheKey);
+		return;
+	}
 
 	struct AnchorMatch { qsizetype start; qsizetype end; QUrl url; };
 	const QRegularExpression anchorRegex(
@@ -946,13 +1020,15 @@ void ImageViewer::embedListImages(QString &AHtml, const IMessageStyleContentOpti
 			matches.append({m.capturedStart(0),m.capturedEnd(0),url});
 	}
 
+	bool cacheable = !matches.isEmpty();
 	for (int i=matches.count()-1; i>=0; --i)
 	{
 		const AnchorMatch &match = matches.at(i);
 		const QString href = match.url.toString();
+		const bool isData = match.url.scheme().compare(QLatin1String("data"),Qt::CaseInsensitive)==0;
 		QByteArray data;
-		QString cachePath = FCacheManager->filePath(match.url);
-		if (match.url.scheme().compare(QLatin1String("data"),Qt::CaseInsensitive)==0)
+		QString cachePath;
+		if (isData)
 		{
 			data = decodeDataUrlBytes(href,FCacheManager->maxDownloadBytes());
 			if (data.isEmpty())
@@ -961,61 +1037,58 @@ void ImageViewer::embedListImages(QString &AHtml, const IMessageStyleContentOpti
 		}
 		else
 		{
-			data = FCacheManager->readImage(cachePath);
+			cachePath = FCacheManager->filePath(match.url);
 		}
 
-		if (!data.isEmpty())
+		qint64 imageBytes = 0;
+		qint64 previewBytes = 0;
+		// Header-only lookup: never read or decode the full cached original
+		// while rendering a chat row.
+		QString previewPath = FCacheManager->cachedPreviewPath(cachePath,&imageBytes,&previewBytes);
+		if (!previewPath.isEmpty())
 		{
-			QString previewPath;
-			if (!FCacheManager->reusePreview(cachePath,data,previewPath))
-			{
-				const CacheManager::PreviewResult result = CacheManager::makePreviewData(data,
-					FCacheManager->maxDimension(),FCacheManager->maxDownloadBytes(),FCacheManager->previewDimension());
-				if (!result.valid)
-				{
-					FCacheManager->dropImage(cachePath);
-					continue;
-				}
-				FCacheManager->applyPreview(cachePath,data,result.previewPng,previewPath);
-			}
-			FCacheManager->touch(cachePath,data.size());
-			if (!previewPath.isEmpty())
-				FCacheManager->touch(previewPath,QFileInfo(previewPath).size());
-			FCacheManager->saveManifest();
-			const QString localPath = !previewPath.isEmpty() ? previewPath : cachePath;
+			FCacheManager->touch(cachePath,imageBytes);
+			FCacheManager->touch(previewPath,previewBytes);
+			FCacheManager->scheduleManifestSave();
 			AHtml.replace(match.start,match.end-match.start,
 				QStringLiteral("<a href=\"%1\"><img src=\"%2\"></a>")
-					.arg(href.toHtmlEscaped(),QUrl::fromLocalFile(localPath).toString().toHtmlEscaped()));
+					.arg(href.toHtmlEscaped(),QUrl::fromLocalFile(previewPath).toString().toHtmlEscaped()));
+			continue;
+		}
+
+		// An original without a preview (or a new inline image): make the
+		// preview in a worker thread and refresh the row when it is ready.
+		if (data.isEmpty() && !isData && !FListPendingUrls.contains(href))
+			data = FCacheManager->readImage(cachePath);
+		if (!data.isEmpty() && !FListPendingUrls.contains(href))
+		{
+			cacheable = false;
+			FListPendingUrls.insert(href);
+			scheduleListPreview(href,cachePath,data,AOptions.messageId,AViewWidget);
 			continue;
 		}
 
 		// Uncached remote image: download it and refresh the row so the next
 		// render picks up the cached preview.
-		if (match.url.scheme().compare(QLatin1String("data"),Qt::CaseInsensitive)==0
-			|| FListPendingUrls.contains(href))
+		if (isData || FListPendingUrls.contains(href))
+		{
+			cacheable = false;
 			continue;
+		}
+		cacheable = false;
 		FListPendingUrls.insert(href);
 		const QUrl url = match.url;
 		const QString messageId = AOptions.messageId;
 		QPointer<QWidget> viewGuard(AViewWidget);
-		auto applyData = [this,href,url,cachePath,messageId,viewGuard](const QByteArray &bytes) {
-			FListPendingUrls.remove(href);
+		auto applyData = [this,href,cachePath,messageId,viewGuard](const QByteArray &bytes) {
 			if (bytes.isEmpty() || viewGuard.isNull())
+			{
+				FListPendingUrls.remove(href);
+				invalidateListHtmlCache();
 				return;
-			const CacheManager::PreviewResult result = CacheManager::makePreviewData(bytes,
-				FCacheManager->maxDimension(),FCacheManager->maxDownloadBytes(),FCacheManager->previewDimension());
-			if (!result.valid)
-				return;
-			QString previewPath;
-			FCacheManager->applyPreview(cachePath,bytes,result.previewPng,previewPath);
-			FCacheManager->touch(cachePath,bytes.size());
-			if (!previewPath.isEmpty())
-				FCacheManager->touch(previewPath,QFileInfo(previewPath).size());
-			FCacheManager->saveManifest();
-			IMessageViewDocumentProvider *provider =
-				qobject_cast<IMessageViewDocumentProvider *>(viewGuard.data());
-			if (provider!=nullptr)
-				provider->refreshMessage(messageId);
+			}
+			// Keep href in FListPendingUrls until the preview job completes.
+			scheduleListPreview(href,cachePath,bytes,messageId,viewGuard.data());
 		};
 		// Never refresh the row synchronously from inside its own render.
 		auto onData = [this,applyData](const QByteArray &bytes) {
@@ -1038,5 +1111,19 @@ void ImageViewer::embedListImages(QString &AHtml, const IMessageStyleContentOpti
 		{
 			FNetworkManager->request(href,url,FCacheManager->maxDownloadBytes(),onData);
 		}
+	}
+
+	// Only fully resolved rows are cached: rows with an in-flight job have
+	// link-only html that must not be reused if the job fails.
+	if (cacheable)
+	{
+		if (FListHtmlOrder.size()>=256)
+		{
+			const QString oldest = FListHtmlOrder.takeFirst();
+			FListHtmlCache.remove(oldest);
+		}
+		FListHtmlOrder.removeAll(cacheKey);
+		FListHtmlCache.insert(cacheKey,AHtml);
+		FListHtmlOrder.append(cacheKey);
 	}
 }

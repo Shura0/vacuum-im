@@ -47,6 +47,33 @@ namespace {
 		return base;
 	}
 
+	// Checks an image device against the decoding limits and reports the
+	// declared image size. Only the header is read, the payload is not decoded.
+	bool checkImageDevice(QIODevice *ADevice, int AMaxDimension, QSize &ADeclaredSize)
+	{
+		ADeclaredSize = QSize();
+		if (ADevice == nullptr)
+			return false;
+
+		const QByteArray sourceFormat = QImageReader::imageFormat(ADevice).toLower();
+		if (sourceFormat == QByteArrayLiteral("svg") || sourceFormat == QByteArrayLiteral("svgz"))
+			return false; // avoid rendering untrusted vector documents with external references
+		if (!ADevice->seek(0))
+			return false;
+
+		QImageReader reader(ADevice);
+		reader.setAutoTransform(true);
+		const QSize declaredSize = reader.size();
+		constexpr qint64 maxPixels = 16LL * 1024 * 1024;
+		if (!declaredSize.isValid() || declaredSize.isEmpty() ||
+			declaredSize.width() > AMaxDimension || declaredSize.height() > AMaxDimension ||
+			qint64(declaredSize.width()) * declaredSize.height() > maxPixels)
+			return false;
+
+		ADeclaredSize = declaredSize;
+		return true;
+	}
+
 	// Checks the payload against the decoding limits and reports the declared
 	// image size. The payload is not decoded here, only its header is read.
 	bool checkImagePayload(const QByteArray &AData, int AMaxDimension, qint64 AMaxBytes, QSize &ADeclaredSize)
@@ -60,29 +87,23 @@ namespace {
 		if (!input.open(QIODevice::ReadOnly))
 			return false;
 
-		const QByteArray sourceFormat = QImageReader::imageFormat(&input).toLower();
-		if (sourceFormat == QByteArrayLiteral("svg") || sourceFormat == QByteArrayLiteral("svgz"))
-			return false; // avoid rendering untrusted vector documents with external references
-		if (!input.seek(0))
-			return false;
-
-		QImageReader reader(&input);
-		reader.setAutoTransform(true);
-		const QSize declaredSize = reader.size();
-		constexpr qint64 maxPixels = 16LL * 1024 * 1024;
-		if (!declaredSize.isValid() || declaredSize.isEmpty() ||
-			declaredSize.width() > AMaxDimension || declaredSize.height() > AMaxDimension ||
-			qint64(declaredSize.width()) * declaredSize.height() > maxPixels)
-			return false;
-
-		ADeclaredSize = declaredSize;
-		return true;
+		return checkImageDevice(&input, AMaxDimension, ADeclaredSize);
 	}
 } // namespace
 
 CacheManager::CacheManager(QObject *AParent)
 	: QObject(AParent), FCacheDir(), FCacheAvailable(false), FTotalManifestBytes(0), FManifestCount(0)
 {
+	FManifestSaveTimer.setSingleShot(true);
+	FManifestSaveTimer.setInterval(750);
+	connect(&FManifestSaveTimer,&QTimer::timeout,this,&CacheManager::saveManifest);
+}
+
+CacheManager::~CacheManager()
+{
+	// The timer cannot fire during destruction, so persist pending touches once.
+	if (FManifestSaveTimer.isActive())
+		saveManifest();
 }
 
 bool CacheManager::init(const QString &ACacheRoot)
@@ -111,6 +132,7 @@ bool CacheManager::init(const QString &ACacheRoot)
 	FCacheAvailable = true;
 	loadManifest();
 	prune();
+	saveManifest();   // ensure a fresh cache has a manifest right away
 	return true;
 }
 
@@ -343,6 +365,7 @@ void CacheManager::saveManifest() const
 {
 	if (!FCacheAvailable)
 		return;
+	FManifestSaveTimer.stop();
 
 	QJsonArray files;
 	for (auto it = FManifestAccessed.constBegin(); it != FManifestAccessed.constEnd(); ++it)
@@ -445,7 +468,7 @@ void CacheManager::prune()
 	FTotalManifestBytes = 0;
 	for (auto it = FManifestSizes.constBegin(); it != FManifestSizes.constEnd(); ++it)
 		FTotalManifestBytes += it.value();
-	saveManifest();
+	scheduleManifestSave();
 }
 
 bool CacheManager::validateImageData(const QByteArray &AData) const
@@ -532,6 +555,53 @@ bool CacheManager::reusePreview(const QString &ACachePath, const QByteArray &ADa
 		return false;
 	APreviewPath = previewPath;
 	return true;
+}
+
+QString CacheManager::cachedPreviewPath(const QString &ACachePath, qint64 *AImageBytes, qint64 *APreviewBytes) const
+{
+	if (AImageBytes)
+		*AImageBytes = 0;
+	if (APreviewBytes)
+		*APreviewBytes = 0;
+	if (!FCacheAvailable || ACachePath.isEmpty())
+		return QString();
+
+	const QFileInfo imageInfo(ACachePath);
+	if (!imageInfo.exists() || !imageInfo.isFile() || imageInfo.isSymLink() ||
+		imageInfo.size() <= 0 || imageInfo.size() > maxDownloadBytes())
+		return QString();
+	const QString previewPath = previewFilePath(ACachePath);
+	const QFileInfo previewInfo(previewPath);
+	if (!previewInfo.exists() || !previewInfo.isFile() || previewInfo.isSymLink() ||
+		previewInfo.size() <= 0 || previewInfo.size() > IV_MAX_PREVIEW_BYTES)
+		return QString();
+
+	QSize declaredSize;
+	QFile imageFile(ACachePath);
+	if (!imageFile.open(QIODevice::ReadOnly) || !checkImageDevice(&imageFile, maxDimension(), declaredSize))
+		return QString();
+
+	const QSize expectedSize = declaredSize.scaled(previewDimension(), previewDimension(), Qt::KeepAspectRatio);
+	QImageReader existing(previewPath);
+	const QSize actualSize = existing.size();
+	// The size may be transposed when the image carries a rotation.
+	const QSize transposedSize(expectedSize.height(), expectedSize.width());
+	if (!actualSize.isValid() || (actualSize != expectedSize && actualSize != transposedSize))
+		return QString();
+
+	if (AImageBytes)
+		*AImageBytes = imageInfo.size();
+	if (APreviewBytes)
+		*APreviewBytes = previewInfo.size();
+	return previewPath;
+}
+
+void CacheManager::scheduleManifestSave()
+{
+	// Throttle rather than debounce: a continuous burst of touches must still
+	// persist access times periodically instead of postponing them indefinitely.
+	if (FCacheAvailable && !FManifestSaveTimer.isActive())
+		FManifestSaveTimer.start();
 }
 
 bool CacheManager::applyPreview(const QString &ACachePath, const QByteArray &AData, const QByteArray &APreviewPng, QString &APreviewPath)

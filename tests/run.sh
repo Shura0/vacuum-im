@@ -98,6 +98,12 @@ VACUUM_SRC="$ROOT" EXTRA_LIBS="-lsimplemessagestyle" build_and_run per_message_r
 	"$ROOT/src/plugins/simplemessagestyle" "Core Gui Widgets Xml Network"
 
 
+echo "== image cache fast path =="
+build_and_run image_cache_manifest \
+	"$ROOT/src/plugins/imageviewer/cachemanager.cpp $H/image_cache_manifest_test.cpp" \
+	"$ROOT/src/plugins/imageviewer/cachemanager.h" \
+	"$ROOT/src/plugins/imageviewer $ROOT/src/utils" "Core Gui Widgets Xml"
+
 echo "== edited pencil =="
 build_and_run edited_mark \
 	"$ROOT/src/plugins/messagecorrect/messagecorrect.cpp $SS $S $W $H/edited_mark_test.cpp" \

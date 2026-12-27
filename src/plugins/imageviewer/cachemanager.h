@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QHash>
 #include <QString>
+#include <QTimer>
 #include <QUrl>
 
 #define DIR_IMAGEVIEWER "imageviewer"
@@ -37,6 +38,7 @@ public:
 		QByteArray previewPng;
 	};
 	explicit CacheManager(QObject *AParent = nullptr);
+	~CacheManager() override;
 	// Prepares the cache directory, loads the manifest and prunes the cache
 	bool init(const QString &ACacheRoot);
 	bool isAvailable() const;
@@ -67,9 +69,16 @@ public:
 	// The stored preview of the data can be reused when it matches the current
 	// limits. Only the image headers are read, the data is not decoded.
 	bool reusePreview(const QString &ACachePath, const QByteArray &AData, QString &APreviewPath) const;
+	// Finds a reusable preview of a cached image without reading the full image
+	// payload. Reads only the image headers and file metadata, so it is safe
+	// to call while rendering a chat row.
+	QString cachedPreviewPath(const QString &ACachePath, qint64 *AImageBytes = nullptr, qint64 *APreviewBytes = nullptr) const;
 	// Stores the data with its ready preview in the cache and updates the
 	// manifest entries of both files. Must be called on the main thread.
 	bool applyPreview(const QString &ACachePath, const QByteArray &AData, const QByteArray &APreviewPng, QString &APreviewPath);
+	// Coalesces manifest updates into one disk write instead of writing once
+	// per touched image during a render or download burst.
+	void scheduleManifestSave();
 	// The data is an image within the limits
 	bool validateImageData(const QByteArray &AData) const;
 	// The limits of the cached images
@@ -87,6 +96,7 @@ private:
 	QHash<QString, qint64> FManifestAccessed;
 	qint64 FTotalManifestBytes;
 	int FManifestCount;
+	mutable QTimer FManifestSaveTimer;
 };
 
 #endif // CACHEMANAGER_H

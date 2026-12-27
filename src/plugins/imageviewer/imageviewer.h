@@ -114,6 +114,11 @@ private:
     // Per-message view: embeds cached/data images directly into the row html
     // and refreshes the row when an asynchronous download finishes.
     void embedListImages(QString &AHtml, const IMessageStyleContentOptions &AOptions, QWidget *AViewWidget);
+    QString listHtmlCacheKey(const QString &AHtml, const IMessageStyleContentOptions &AOptions, QWidget *AViewWidget) const;
+    void invalidateListHtmlCache();
+    // Decodes and stores the preview outside the gui thread, then refreshes the row
+    void scheduleListPreview(const QString &AKey, const QString &ACachePath, const QByteArray &AData,
+        const QString &AMessageId, QWidget *AViewWidget);
     // Checks that the message owning a pending insert is still present in the
     // document when an asynchronous download completes.
     bool isMessagePresent(QTextDocument *ADoc, const PendingInsert &AInsert) const;
@@ -126,8 +131,13 @@ private:
     IImageMediaProvider *FMediaProvider;
     CacheManager *FCacheManager;
     NetworkManager *FNetworkManager;
-    // Image urls whose list-view download is already in flight
+    // Image urls whose list-view download or preview job is already in flight
     QSet<QString> FListPendingUrls;
+    // Bounded cache of the final row html, keyed by message content, view and
+    // cache generation; repainting a row never repeats cache maintenance.
+    QHash<QString, QString> FListHtmlCache;
+    QStringList FListHtmlOrder;
+    quint64 FListCacheGeneration = 0;
 };
 
 #endif // IMAGEVIEWER_H
