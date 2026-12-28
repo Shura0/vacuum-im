@@ -1219,15 +1219,19 @@ void ChatMessageHandler::showStyledMessage(IMessageChatWindow *AWindow, const Me
 	if (options.time.secsTo(FWindowStatus.value(AWindow).createTime)>HISTORY_TIME_DELTA)
 		options.type |= IMessageStyleContentOptions::TypeHistory;
 
+	// Use the window's full stream JID rather than the message endpoints:
+	// history rows rebuilt from the store carry a bare account JID, which
+	// does not match the resource-qualified roster and degrades the sender
+	// name to the JID node ("home" instead of "Home mastodon").
 	if (direction == IMessageProcessor::DirectionOut)
 	{
 		options.direction = IMessageStyleContentOptions::DirectionOut;
-		fillContentOptions(message.from(),message.to(),options);
+		fillContentOptions(AWindow->streamJid(),message.to(),options);
 	}
 	else
 	{
 		options.direction = IMessageStyleContentOptions::DirectionIn;
-		fillContentOptions(message.to(),message.from(),options);
+		fillContentOptions(AWindow->streamJid(),message.from(),options);
 	}
 
 	showDateSeparator(AWindow,options.time);
