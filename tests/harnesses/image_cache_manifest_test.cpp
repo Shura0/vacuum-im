@@ -60,6 +60,27 @@ int main(int argc, char **argv)
 	CHECK(imageBytes==png.size() && previewBytes==QFileInfo(previewPath).size(),"cached sizes reported");
 	CHECK(cache.cachedPreviewPath(cache.previewFilePath(cachePath)).isEmpty(),"preview is not mistaken for an original");
 
+	// An image smaller than the preview limit is stored at its original size;
+	// its preview must be reused instead of being regenerated forever.
+	QImage smallImage(200,150,QImage::Format_RGB32);
+	smallImage.fill(Qt::green);
+	QByteArray smallPng;
+	{
+		QBuffer buffer(&smallPng);
+		buffer.open(QIODevice::WriteOnly);
+		smallImage.save(&buffer,"PNG");
+	}
+	const QString smallPath = cache.filePath(QUrl(QLatin1String("https://example.org/small.png")));
+	const CacheManager::PreviewResult smallPreview =
+		CacheManager::makePreviewData(smallPng,cache.maxDimension(),cache.maxDownloadBytes(),cache.previewDimension());
+	CHECK(smallPreview.valid,"small image preview generated");
+	QString smallPreviewPath, smallReused;
+	CHECK(cache.applyPreview(smallPath,smallPng,smallPreview.previewPng,smallPreviewPath),"small image and preview stored");
+	CHECK(!smallPreviewPath.isEmpty(),"small preview path reported");
+	CHECK(cache.cachedPreviewPath(smallPath)==smallPreviewPath,"small image preview reused without upscaling");
+	CHECK(cache.reusePreview(smallPath,smallPng,smallReused) && smallReused==smallPreviewPath,
+		"reusePreview accepts non-upscaled small preview");
+
 	// Repeated touches must not rewrite index.json until the coalescing timer fires.
 	const QString manifestPath = QDir(cache.dir()).filePath(IV_MANIFEST_FILENAME);
 	CHECK(QFile::remove(manifestPath),"manifest removed to observe deferred save");
@@ -81,7 +102,7 @@ int main(int argc, char **argv)
 	const QJsonDocument doc = manifestReadable ? QJsonDocument::fromJson(mfile.readAll()) : QJsonDocument();
 	mfile.close();
 	const QJsonArray files = doc.object().value(QLatin1String("files")).toArray();
-	CHECK(files.size()==2,"manifest contains both the original and the preview");
+	CHECK(files.size()==4,"manifest contains both images with their previews");
 
 	// A continuous stream of touches must still persist periodically.
 	CHECK(QFile::remove(manifestPath),"manifest removed to observe throttled save");

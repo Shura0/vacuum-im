@@ -74,6 +74,15 @@ namespace {
 		return true;
 	}
 
+	// makePreviewData scales images down to the preview limit but never
+	// upscales smaller ones, so the expected preview size uses the same rule.
+	QSize expectedPreviewSize(const QSize &ADeclaredSize, int ALimit)
+	{
+		if (ADeclaredSize.width() > ALimit || ADeclaredSize.height() > ALimit)
+			return ADeclaredSize.scaled(ALimit, ALimit, Qt::KeepAspectRatio);
+		return ADeclaredSize;
+	}
+
 	// Checks the payload against the decoding limits and reports the declared
 	// image size. The payload is not decoded here, only its header is read.
 	bool checkImagePayload(const QByteArray &AData, int AMaxDimension, qint64 AMaxBytes, QSize &ADeclaredSize)
@@ -539,7 +548,7 @@ bool CacheManager::reusePreview(const QString &ACachePath, const QByteArray &ADa
 	if (!checkImagePayload(AData, maxDimension(), maxDownloadBytes(), declaredSize))
 		return false;
 	const QString previewPath = previewFilePath(ACachePath);
-	const QSize expectedSize = declaredSize.scaled(previewDimension(), previewDimension(), Qt::KeepAspectRatio);
+	const QSize expectedSize = expectedPreviewSize(declaredSize, previewDimension());
 
 	// An existing preview is reused when it still matches the current limit.
 	// This also invalidates the previews made with another limit.
@@ -581,7 +590,7 @@ QString CacheManager::cachedPreviewPath(const QString &ACachePath, qint64 *AImag
 	if (!imageFile.open(QIODevice::ReadOnly) || !checkImageDevice(&imageFile, maxDimension(), declaredSize))
 		return QString();
 
-	const QSize expectedSize = declaredSize.scaled(previewDimension(), previewDimension(), Qt::KeepAspectRatio);
+	const QSize expectedSize = expectedPreviewSize(declaredSize, previewDimension());
 	QImageReader existing(previewPath);
 	const QSize actualSize = existing.size();
 	// The size may be transposed when the image carries a rotation.
