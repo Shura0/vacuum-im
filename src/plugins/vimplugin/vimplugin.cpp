@@ -2475,6 +2475,9 @@ bool VimPlugin::listAction(VimMode AMode, VimActionId AAction, int ACount,
 							.value<IMessageStyleContentOptions>();
 					text = AAction==ActionCopyNick ? options.senderName : Jid(options.senderId).bare();
 				}
+				// Copying metadata does not select message text, so do not
+				// blink the whole current message row.
+				flashRow = -1;
 			}
 			else if (AAction==ActionVisualCopy && FListVisual && FVisualLine)
 			{
