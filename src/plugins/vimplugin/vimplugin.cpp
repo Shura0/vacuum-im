@@ -934,9 +934,12 @@ void VimPlugin::listSyncToView(QListView *AList)
 	MessageListModel *model = vimListModel(AList);
 	if (model==NULL || model->rowCount()==0)
 		return;
-	QModelIndex index = AList->indexAt(QPoint(AList->viewport()->width()/2,4));
+	// Anchor to the lower middle of the visible area, where the user is
+	// reading, rather than to the first partially visible row at the top.
+	const QRect viewRect = AList->viewport()->rect();
+	QModelIndex index = AList->indexAt(QPoint(viewRect.width()/2,viewRect.height()*2/3));
 	if (!index.isValid())
-		index = AList->indexAt(AList->viewport()->rect().center());
+		index = AList->indexAt(viewRect.center());
 	if (!index.isValid())
 		index = model->index(model->rowCount()-1,0);
 	FListRow = index.row();
@@ -2462,6 +2465,13 @@ bool VimPlugin::listAction(VimMode AMode, VimActionId AAction, int ACount,
 		{
 			QListView *list = chatList(contextWindow(QApplication::focusWidget()));
 			MessageListModel *model = vimListModel(list);
+			if (list!=NULL && model!=NULL && model->rowCount()>0)
+			{
+				const QRect cursorRect = list->visualRect(model->index(
+					qBound(0,FListRow,model->rowCount()-1),0));
+				if (!list->viewport()->rect().intersects(cursorRect))
+					listSyncToView(list);
+			}
 			QString text;
 			int flashRow = FListRow;
 			int flashFrom = 0;
