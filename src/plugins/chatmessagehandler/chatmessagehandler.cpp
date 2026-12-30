@@ -825,6 +825,22 @@ void ChatMessageHandler::removeNotifiedMessages(IMessageChatWindow *AWindow)
 	}
 }
 
+// A MAM/file replay carries every <replace> version of a message, while the
+// SQL store has already collapsed the chain into one visible final row. Such
+// a replay must not be shown again: it would add each older version as a new
+// message or roll the row back. A correction not yet in the store still gets
+// through and patches the resolved row in place.
+bool ChatMessageHandler::isStoredCorrectionReplay(const Jid &AStreamJid,
+	const Jid &AContactJid, const Message &AMessage) const
+{
+	if (FMessageStore==NULL || !FMessageStore->isReady() || AMessage.id().isEmpty() ||
+		AMessage.stanza().firstElement("replace",NS_MESSAGE_CORRECT).isNull() ||
+		!FMessageStore->hasMessages(AStreamJid,AContactJid))
+		return false;
+	IMessageStoreRecord known;
+	return FMessageStore->findMessage(AStreamJid,AContactJid,AMessage.id(),known);
+}
+
 void ChatMessageHandler::showHistory(IMessageChatWindow *AWindow)
 {
 	if (!FHistoryRequests.values().contains(AWindow))
@@ -875,7 +891,8 @@ void ChatMessageHandler::showHistory(IMessageChatWindow *AWindow)
 		{
 			if (messageIt>=0 && (noteIt==history.notes.constEnd() || history.messages.at(messageIt).dateTime()<noteIt.key()))
 			{
-				showStyledMessage(AWindow,history.messages.at(messageIt));
+				if (!isStoredCorrectionReplay(AWindow->streamJid(),AWindow->contactJid(),history.messages.at(messageIt)))
+					showStyledMessage(AWindow,history.messages.at(messageIt));
 				messageIt--;
 			}
 			else if (noteIt != history.notes.constEnd())
@@ -1079,7 +1096,7 @@ void ChatMessageHandler::appendHistoryMessages(IMessageChatWindow *AWindow, cons
 				break;
 			}
 		}
-		if (!duplicate)
+		if (!duplicate && !isStoredCorrectionReplay(AWindow->streamJid(),AWindow->contactJid(),message))
 			showStyledMessage(AWindow,message);
 	}
 }
@@ -1209,6 +1226,11 @@ void ChatMessageHandler::showStyledMessage(IMessageChatWindow *AWindow, const Me
 	// message editors, so the correction protocol data is taken from the
 	// stanza directly.
 	options.replacesMessageId = message.stanza().firstElement("replace",NS_MESSAGE_CORRECT).attribute("id");
+	if (options.replacesMessageId.isEmpty())
+		// A store row carries the resolved chain's original id as a data role,
+		// not a <replace> element. Keep it so later corrections of the same
+		// message still find this row after a restart.
+		options.replacesMessageId = message.data(MDR_MESSAGE_REPLACES_ID).toString();
 	// A store-served correction carries no <replace> (there is no target block
 	// to patch), but it still deserves the edited mark.
 	options.edited = message.data(MDR_MESSAGE_EDITED).toBool();

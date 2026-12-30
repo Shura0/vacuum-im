@@ -28,6 +28,10 @@ public:
 	struct Row
 	{
 		QString id;
+		// Original id and superseded correction ids: successive corrections of
+		// one message all reference the original id, while late marks and
+		// reactions may reference any of the correction ids.
+		QStringList previousIds;
 		QString html;
 		IMessageStyleContentOptions options;
 		quint64 revision = 0;

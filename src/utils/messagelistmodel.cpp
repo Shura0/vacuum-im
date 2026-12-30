@@ -58,6 +58,8 @@ void MessageListModel::appendMessage(const QString &AId, const QString &AHtml,
 {
 	Row row;
 	row.id = AId;
+	if (!AOptions.replacesMessageId.isEmpty() && AOptions.replacesMessageId!=AId)
+		row.previousIds.append(AOptions.replacesMessageId);
 	row.html = AHtml;
 	row.options = AOptions;
 	row.revision = FNextRevision++;
@@ -100,6 +102,8 @@ void MessageListModel::replaceWithCorrection(const QString &AId, const QString &
 	if (AOptions.displayedState>0)
 		merged.displayedState = AOptions.displayedState;
 
+	if (!row.id.isEmpty() && !row.previousIds.contains(row.id))
+		row.previousIds.append(row.id);
 	row.id = merged.messageId;
 	row.html = AHtml;
 	row.options = merged;
@@ -157,7 +161,7 @@ void MessageListModel::clear()
 int MessageListModel::rowForId(const QString &AId) const
 {
 	for (int i=0; i<FRows.count(); i++)
-		if (FRows.at(i).id==AId)
+		if (FRows.at(i).id==AId || FRows.at(i).previousIds.contains(AId))
 			return i;
 	return -1;
 }

@@ -137,5 +137,46 @@ int main(int argc, char **argv)
 	CHECK(delegate.documentFor(model.index(0,0))==docC,
 		"remaining row keeps its document and marks");
 
+	// Successive XEP-0308 corrections of one message all reference the
+	// original id (Hermes streams several refinements of the same message).
+	model.appendMessage(QLatin1String("orig"),rowHtml(QLatin1String("original"),false,false,false,false),opts);
+	const int origRow = model.rowForId(QLatin1String("orig"));
+	IMessageStyleContentOptions corr1 = opts;
+	corr1.messageId = QLatin1String("corr-1");
+	corr1.edited = true;
+	model.replaceWithCorrection(QLatin1String("orig"),rowHtml(QLatin1String("correction 1"),false,false,true,false),corr1);
+	CHECK(model.rowForId(QLatin1String("orig"))==origRow
+		&& model.idAt(origRow)==QLatin1String("corr-1"),
+		"first correction keeps the row findable by the original id");
+	IMessageStyleContentOptions corr2 = opts;
+	corr2.messageId = QLatin1String("corr-2");
+	corr2.edited = true;
+	model.replaceWithCorrection(QLatin1String("orig"),rowHtml(QLatin1String("correction 2"),false,false,true,false),corr2);
+	CHECK(model.rowForId(QLatin1String("orig"))==origRow
+		&& model.idAt(origRow)==QLatin1String("corr-2"),
+		"second correction of the same original replaces the same row");
+	CHECK(model.rowForId(QLatin1String("corr-1"))==origRow,
+		"earlier correction id still resolves to the corrected row");
+	CHECK(delegate.documentFor(model.index(origRow,0))->toPlainText().startsWith(QLatin1String("correction 2")),
+		"chained correction re-renders the row body");
+
+	// After a restart the store serves only the final row of each chain, with
+	// the original id carried as an alias; a later live correction referencing
+	// that original id must still update the same row.
+	IMessageStyleContentOptions storeOpts = opts;
+	storeOpts.messageId = QLatin1String("store-final");
+	storeOpts.replacesMessageId = QLatin1String("store-orig");
+	storeOpts.edited = true;
+	model.appendMessage(storeOpts.messageId,rowHtml(QLatin1String("store final"),false,false,true,false),storeOpts);
+	const int storeRow = model.rowForId(QLatin1String("store-final"));
+	CHECK(storeRow>=0 && model.rowForId(QLatin1String("store-orig"))==storeRow,
+		"store row keeps the original correction id as an alias");
+	IMessageStyleContentOptions liveCorr = storeOpts;
+	liveCorr.messageId = QLatin1String("store-new");
+	liveCorr.replacesMessageId.clear();
+	model.replaceWithCorrection(QLatin1String("store-orig"),rowHtml(QLatin1String("store new"),false,false,true,false),liveCorr);
+	CHECK(model.idAt(storeRow)==QLatin1String("store-new"),
+		"live correction after restart updates the store row");
+
 	return failed;
 }

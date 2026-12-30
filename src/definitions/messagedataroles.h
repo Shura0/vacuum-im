@@ -9,7 +9,8 @@ enum MessageDataRoles {
 	MDR_MESSAGE_EDITED,           // a store row resolved from a XEP-0308 correction
 	MDR_MESSAGE_STORE_ROW_ID,     // the store row id: arrival order for equal timestamps
 	MDR_MESSAGE_RECEIPT_STATE,    // IMessageStore::ReceiptState of the stored row
-	MDR_MESSAGE_DISPLAYED_STATE   // IMessageStore::DisplayedState of the stored row
+	MDR_MESSAGE_DISPLAYED_STATE,  // IMessageStore::DisplayedState of the stored row
+	MDR_MESSAGE_REPLACES_ID       // original id of the resolved correction chain, without <replace>
 };
 
 #endif

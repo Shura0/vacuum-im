@@ -64,9 +64,12 @@ void MessageListView::appendMessage(const QString &AHtml, const IMessageStyleCon
 bool MessageListView::replaceMessage(const QString &AMessageId, const QString &AHtml,
 	const IMessageStyleContentOptions &AOptions)
 {
-	if (FModel->rowForId(AMessageId)<0)
+	const int row = FModel->rowForId(AMessageId);
+	if (row<0)
 		return false;
 	FDelegate->invalidateMessage(AMessageId);
+	// The row may currently be keyed by an earlier correction id.
+	FDelegate->invalidateMessage(FModel->idAt(row));
 	FModel->replaceWithCorrection(AMessageId,AHtml,AOptions);
 	return true;
 }

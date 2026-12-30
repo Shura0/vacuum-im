@@ -468,7 +468,11 @@ Message SqlMessageStore::recordToMessage(const IMessageStoreRecord &ARecord) con
 	// make messagecorrect look for a target that was never rendered and show a
 	// phantom second message.
 	if (!ARecord.replacesStanzaId.isEmpty() || !ARecord.replacesServerId.isEmpty())
+	{
 		message.setData(MDR_MESSAGE_EDITED,true);
+		if (!ARecord.replacesStanzaId.isEmpty())
+			message.setData(MDR_MESSAGE_REPLACES_ID,ARecord.replacesStanzaId);
+	}
 	// Several messages can share one second (bridges stamp a whole batch). The
 	// row id is the store's arrival order and must win the tie-break, otherwise
 	// sorting by the id string silently reverses them.

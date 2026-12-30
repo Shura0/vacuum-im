@@ -146,6 +146,7 @@ protected slots:
 	void onArchiveMessagesLoaded(const QString &AId, const IArchiveCollectionBody &ABody);
 	void onRostersViewIndexContextMenu(const QList<IRosterIndex *> &AIndexes, quint32 ALabelId, Menu *AMenu);
 	void onStyleOptionsChanged(const IMessageStyleOptions &AOptions, int AMessageType, const QString &AContext);
+	bool isStoredCorrectionReplay(const Jid &AStreamJid, const Jid &AContactJid, const Message &AMessage) const;
 private:
 	IAvatars *FAvatars;
 	IMessageWidgets *FMessageWidgets;
