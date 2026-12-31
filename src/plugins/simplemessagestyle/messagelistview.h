@@ -52,6 +52,7 @@ protected:
 	void mousePressEvent(QMouseEvent *AEvent) override;
 	void mouseMoveEvent(QMouseEvent *AEvent) override;
 	void mouseReleaseEvent(QMouseEvent *AEvent) override;
+	void keyPressEvent(QKeyEvent *AEvent) override;
 	void wheelEvent(QWheelEvent *AEvent) override;
 	void paintEvent(QPaintEvent *AEvent) override;
 	void resizeEvent(QResizeEvent *AEvent) override;

@@ -12,6 +12,8 @@
 #include <QTextCursor>
 #include <QTextLayout>
 #include <QMouseEvent>
+#include <QKeyEvent>
+#include <QClipboard>
 #include <QScrollBar>
 #include <QUrl>
 #include <utils/options.h>
@@ -193,6 +195,25 @@ void MessageListView::mouseReleaseEvent(QMouseEvent *AEvent)
 {
 	QListView::mouseReleaseEvent(AEvent);
 	FMouseDragging = false;
+}
+
+void MessageListView::keyPressEvent(QKeyEvent *AEvent)
+{
+	if (AEvent->matches(QKeySequence::Copy))
+	{
+		// QListView has no native copy action; the classic QTextBrowser view
+		// handled Ctrl+C itself. Copy the body text of the current mouse or
+		// visual selection, never the sender/time/marks.
+		const QString text = selectedText();
+		if (!text.isEmpty())
+		{
+			QApplication::clipboard()->setText(text);
+			QApplication::clipboard()->setText(text,QClipboard::Selection);
+		}
+		AEvent->accept();
+		return;
+	}
+	QListView::keyPressEvent(AEvent);
 }
 
 QString MessageListView::selectedText() const

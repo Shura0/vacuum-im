@@ -2,6 +2,8 @@
 // standalone QTextDocument for one message using the same templates/CSS as
 // the shared view, but without appending into that view's document.
 #include <QApplication>
+#include <QClipboard>
+#include <QKeyEvent>
 #include <QNetworkAccessManager>
 #include <QTextDocument>
 #include <QFile>
@@ -75,6 +77,24 @@ int main(int argc, char **argv)
 			"row document rendered through the style engine");
 		listStyle->clearMessageList(widget);
 		CHECK(view->messageModel()->rowCount()==0,"clear removes all rows");
+
+		// Ctrl+C copies the body text of a character selection (mouse or Vim
+		// visual selection share the same state; QListView has no copy action).
+		listStyle->appendMessageToList(widget,QLatin1String("<p>select me</p>"),opts);
+		int bodyStart = 0, bodyEnd = 0;
+		const QString id = view->messageModel()->index(0,0).data(MessageListModel::IdRole).toString();
+		CHECK(view->bodyRange(id,bodyStart,bodyEnd) && bodyEnd>bodyStart,
+			"body range registered for the selected row");
+		view->setVimSelection(0,bodyStart,0,bodyEnd,true);
+		CHECK(view->selectedText().contains(QLatin1String("select me")),
+			"visual selection yields the row body text");
+		QApplication::clipboard()->clear();
+		QKeyEvent copy(QEvent::KeyPress,Qt::Key_C,Qt::ControlModifier);
+		QApplication::sendEvent(view,&copy);
+		CHECK(copy.isAccepted(),"Ctrl+C accepted by the message list view");
+		CHECK(QApplication::clipboard()->text().contains(QLatin1String("select me")),
+			"Ctrl+C puts the selected body text on the clipboard");
+
 		delete widget;
 	}
 
