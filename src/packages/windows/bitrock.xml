@@ -3,7 +3,7 @@
     <fullName>Vacuum-IM</fullName>
     <version>1.2.0</version>
     <installerFilename>${product_shortname}_${product_version}_${platform_name}-installer.${platform_exec_suffix}</installerFilename>
-    <readmeFile>../../../README</readmeFile>
+    <readmeFile>../../../README.md</readmeFile>
     <licenseFile>../../../COPYING</licenseFile>
     <logoImage>../../../resources/menuicons/shared/mainwindowlogo48.png</logoImage>
     <defaultLanguage>auto</defaultLanguage>
@@ -144,7 +144,7 @@
                             <origin>../../../COPYING</origin>
                         </distributionFile>
                         <distributionFile>
-                            <origin>../../../README</origin>
+                            <origin>../../../README.md</origin>
                         </distributionFile>
                     </distributionFileList>
                 </folder>

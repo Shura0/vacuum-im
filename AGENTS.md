@@ -19,7 +19,7 @@ functionality lives in plugins that communicate through abstract interfaces.
 
 ```
 CMakeLists.txt          Top-level CMake project (Qt6, C++17)
-README / INSTALL        Feature list; build requirements & commands
+README.md / INSTALL     Feature list; build requirements & commands
 CHANGELOG               Versioned feature/fix log
 GIGACODE.md             Legacy one-line build note (stale, qmake)
 src/
