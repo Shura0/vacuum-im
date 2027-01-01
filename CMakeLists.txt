@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(vacuum-im LANGUAGES CXX)
+project(vacuum-im VERSION 1.5.0 LANGUAGES CXX)
 
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 set(CMAKE_CXX_STANDARD 17)

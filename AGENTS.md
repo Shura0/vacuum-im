@@ -6,7 +6,7 @@ build system or architecture changes.
 ## What it is
 
 Vacuum-IM is a full-featured, cross-platform **Jabber/XMPP instant-messaging
-client** written in C++/Qt. Version in tree: `1.3.0 Alpha` (see
+client** written in C++/Qt. Version in tree: `1.5.0` (see
 `src/definitions/version.h`). Licensed GPLv3. Upstream:
 <https://github.com/Vacuum-IM>.
 

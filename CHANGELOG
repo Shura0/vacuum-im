@@ -1,7 +1,22 @@
 LEGEND
 ------
+  [!] New plugin
+  [+] New feature
+  [*] Enhancement
+  [-] Bug fix
+
+
+v1.5.0
+------
+  [*] Per-message chat view: cached row HTML and header-only preview lookups, coalesced manifest saves and asynchronous preview generation prevent multi-second UI stalls after reconnect bursts
+  [-] Vim plugin: copying a nickname or JID with yn/yj no longer flashes the current message, since metadata copies do not select message text
+  [-] Chat message handler: the sender name in served history is resolved from the full stream JID so roster contacts keep their names instead of degrading to the JID node
+  [-] Image viewer: cached previews of images smaller than the preview limit are reused instead of being regenerated endlessly, ending the CPU and GUI stalls they caused
+  [*] Vim plugin: the cursor is anchored in the lower third of the viewport and re-anchored before yb/yy/yn/yj, so copies come from the message the user is reading
+  [-] Message list: original and superseded XEP-0308 ids are kept as row aliases, so successive corrections update the same row instead of failing to find it
+  [-] Message list: Ctrl+C copies the selected text from mouse and visual selections, since QListView has no native copy action
   [*] Per-message chat view is now the default: each message is one model row with its own document, marks are drawn from store state without hidden locators, reactions and cached image previews render in the row, late mark changes refresh the row, copy takes only message bodies and scroll-to-first-unread uses rows. Vim navigation now works on rows (motions, visual yank, search over row bodies); the scoped token-search helper and receipts/chat-markers locators are gone; the shared-document path is removed; chat styles must implement IMessageListStyle
-[-] Two concurrent history reads of one conversation (a chat window and the Conversation History view) stalled one of them: the store engine kept a single pending collection per day group, so the second request overwrote the first one's entry and its collectionLoaded never fired - that window stayed at "Loading history..." until reopened. Every loadHeaders now queues its own copy of each group and every loadCollection dequeues exactly one
+  [-] Two concurrent history reads of one conversation (a chat window and the Conversation History view) stalled one of them: the store engine kept a single pending collection per day group, so the second request overwrote the first one's entry and its collectionLoaded never fired - that window stayed at "Loading history..." until reopened. Every loadHeaders now queues its own copy of each group and every loadCollection dequeues exactly one
   [-] A capped descending full-text search on the FTS path returned the oldest page instead of the newest one: the inner ORDER BY ignored the request order while the LIKE fallback honored it. Both paths now agree (unreachable through the History window today, which sets no maxItems)
   [-] OMEMO plaintext recovery could still cross contacts within one session: the in-memory plaintext cache was keyed by the bare stanza id, so two contacts reusing an id overwrote each other's entry and the recovery read the wrong body before the contact-scoped store lookup ever ran. The in-memory tier now derives its key through the same contact scope ("cid:peer#id", shared derivation in omemocachekey.h), a stanza id crafted to look like another contact's "time:" key can no longer read that entry, and the legacy store-file migration loads only the self-scoped keys
   [-] A database first opened without FTS5 kept its v5 stamp forever and never gained a search index on later FTS5 builds; the schema is now checked for message_fts directly and the index rebuilt when missing
@@ -74,12 +89,6 @@ LEGEND
   [*] The appearance of the message marks (pending/delivered/displayed checks and the edited note pencil) is defined by the style variant stylesheets with the vacuum-marks-* CSS classes
   [!] New plugin "Message Reactions": shows the reactions a contact attaches to a message (XEP-0444) as a line under the message body in one-to-one chats and in group chats - emoji with the number of senders, updated in place when a reaction is changed or removed; the reactions are stored per chat so they appear again with the history after a restart, the XEP-0359 origin ids of the messages are resolved before the target is matched, groupchat reactions use the stanza id assigned by the room, the feature is advertised in service discovery and can be switched off on the Messages options page. Reactions are sent from the message view context menu or from the plus chip of the reaction row: the recent palette starts with eight common emoji, a custom emoji can be typed and the own reaction can be removed, the own set is applied optimistically and reverted when the peer rejects it with an error
   [-] Message correction: replaying a history with a corrected message no longer drops the messages shown above it - the in-place patch started its replacement range inside the block of the previous message, right after this plugin's end token (the other mark plugins append their own invisible anchors behind it), and Qt removed the whole frame of that message together with the corrected one; the range now starts at the end of the previous content block
-  [!] New plugin
-  [+] New feature
-  [*] Enhancement
-  [-] Bug fix
-
-------
   [!] New plugin "Message Displayed Sync": publishes the identifier of the newest received message of a chat into the XEP-0490 "urn:xmpp:mds:displayed:0" PEP node whenever the chat is shown, so the other clients of the same account (e.g. Snikket) clear their unread markers; the plugin also subscribes to the node and consumes live events and catch-up items to clear the unread notifications set by the other clients of the account. The XEP-0359 stanza ids are collected from live messages and from the server archive history, the node is private (whitelist access) and is only published when the server supports publish-options, and the state is kept between restarts so the displayed position never moves backwards; group chats are not covered yet
   [-] Vim plugin: the key settings table now has Command, Normal and Visual columns instead of overwriting the command name with the normal-mode keys
   [-] Message styles and Vim plugin: copying a selection from a chat now yields only the original message text — the sender, the timestamp and the service marks (delivery, read, edit and OMEMO encryption) are no longer copied; the copyable body bounds are registered by the style engine as document metadata in the message document context manager (`IMessageDocumentContextManager::registerMessageBody`), and the copy and the vim motions query the ranges instead of scanning for invisible marker characters, since such anchors depend on the font coverage (Windows fonts paint the Specials block as glyph boxes around every message)
