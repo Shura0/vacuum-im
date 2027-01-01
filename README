@@ -5,9 +5,6 @@ The core program is just a plugin loader, all functionality is made available
 via plugins. This enforces modularity and ensures well defined component
 interaction via interfaces.
 
-Web Site:
-  http://www.vacuum-im.org
-
 Source:
   https://github.com/Vacuum-IM
 
@@ -15,7 +12,7 @@ Translations:
   https://www.transifex.com/projects/p/vacuum-im
 
 Jabber conference:
-  vacuum@conference.jabber.ru
+  vacuum@groups.xmmg.ru
 
 
 Main Features
